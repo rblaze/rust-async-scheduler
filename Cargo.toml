@@ -9,7 +9,6 @@ edition = "2024"
 critical-section = "1"
 futures = { version = "0.3", default-features = false }
 portable-atomic = { version = "1", default-features = false }
-thiserror = { version = "2", default-features = false }
 
 [dev-dependencies]
 critical-section = { version = "1", features = ["std"] }

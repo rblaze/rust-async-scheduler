@@ -3,11 +3,9 @@
 #![deny(unsafe_code)]
 
 use core::cell::Cell;
-use core::fmt::Debug;
+use core::fmt::{Debug, Display};
 use core::future::Future;
 use core::task::{Context, Poll, Waker};
-
-use thiserror::Error;
 
 /// A thread-local (`!Sync`), single-value asynchronous mailbox.
 ///
@@ -38,14 +36,23 @@ pub struct Mailbox<T> {
 }
 
 /// Error returned by [`Mailbox::read`] and [`Mailbox::try_read`].
-#[derive(Debug, Clone, Copy, Eq, PartialEq, Ord, PartialOrd, Error)]
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Ord, PartialOrd)]
 pub enum Error {
     /// Another task is already waiting on this mailbox.
     ///
     /// Only a single concurrent waiter is supported.
-    #[error("mailbox already awaited")]
     AlreadyWaiting,
 }
+
+impl Display for Error {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::AlreadyWaiting => f.write_str("mailbox already awaited"),
+        }
+    }
+}
+
+impl core::error::Error for Error {}
 
 impl<T: Debug + Copy> Debug for Mailbox<T> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
