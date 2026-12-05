@@ -17,7 +17,7 @@ impl WakerInfo {
     }
 
     pub const fn to_raw_waker(&self) -> RawWaker {
-        let ptr = self as *const Self as *const ();
+        let ptr = core::ptr::from_ref(self).cast::<()>();
         RawWaker::new(ptr, &WAKER_VTABLE)
     }
 
@@ -35,30 +35,76 @@ impl WakerInfo {
 }
 
 pub(crate) fn from_waker(waker: &Waker) -> &WakerInfo {
+    assert!(
+        core::ptr::eq(waker.vtable(), &WAKER_VTABLE),
+        "async-scheduler future polled with foreign or wrapped Waker"
+    );
+
     unsafe {
-        (waker.data() as *const WakerInfo)
+        waker
+            .data()
+            .cast::<WakerInfo>()
             .as_ref()
             .expect("waker has null data pointer")
     }
 }
 
-const WAKER_VTABLE: RawWakerVTable = RawWakerVTable::new(
+static WAKER_VTABLE: RawWakerVTable = RawWakerVTable::new(
     // clone()
     |ptr| RawWaker::new(ptr, &WAKER_VTABLE),
     // wake()
     |ptr| unsafe {
         debug_assert!(!ptr.is_null());
-        let waker = &*(ptr as *const WakerInfo);
+        let waker = &*ptr.cast::<WakerInfo>();
 
         waker.wake_task();
     },
     // wake_by_ref()
     |ptr| unsafe {
         debug_assert!(!ptr.is_null());
-        let waker = &*(ptr as *const WakerInfo);
+        let waker = &*ptr.cast::<WakerInfo>();
 
         waker.wake_task();
     },
     // drop()
     |_| {},
 );
+
+#[cfg(test)]
+mod tests {
+    use core::future::Future;
+    use core::pin::pin;
+    use core::task::{Context, RawWaker, RawWakerVTable, Waker};
+
+    use crate::time::Duration;
+
+    #[test]
+    #[should_panic(expected = "foreign or wrapped Waker")]
+    fn foreign_noop_waker_panics_on_now() {
+        let mut cx = Context::from_waker(Waker::noop());
+        let fut = pin!(crate::now());
+        let _ = fut.poll(&mut cx);
+    }
+
+    #[test]
+    #[should_panic(expected = "foreign or wrapped Waker")]
+    fn foreign_non_null_waker_panics_on_sleep() {
+        static FOREIGN_VTABLE: RawWakerVTable = RawWakerVTable::new(
+            |ptr| RawWaker::new(ptr, &FOREIGN_VTABLE),
+            |_| {},
+            |_| {},
+            |_| {},
+        );
+
+        let dummy_data: usize = 0xDEAD_BEEF;
+        let raw = RawWaker::new(
+            core::ptr::from_ref(&dummy_data).cast::<()>(),
+            &FOREIGN_VTABLE,
+        );
+        let waker = unsafe { Waker::from_raw(raw) };
+        let mut cx = Context::from_waker(&waker);
+
+        let fut = pin!(crate::sleep(Duration::new(10)));
+        let _ = fut.poll(&mut cx);
+    }
+}
