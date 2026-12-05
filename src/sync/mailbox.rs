@@ -81,11 +81,12 @@ impl<T> Mailbox<T> {
     ///
     /// Returns [`Error::AlreadyWaiting`] if another reader is already waiting on this mailbox.
     pub async fn read(&self) -> Result<T, Error> {
-        critical_section::with(|cs| self.inner.borrow(cs).check_not_waiting())?;
+        let fut = MailboxFuture {
+            mailbox: self,
+            acquired: false,
+        };
 
-        let fut = MailboxFuture { mailbox: self };
-
-        Ok(fut.await)
+        fut.await
     }
 
     /// Attempts to take a value from the mailbox without waiting.
@@ -102,14 +103,20 @@ impl<T> Mailbox<T> {
 
 struct MailboxFuture<'a, T> {
     mailbox: &'a Mailbox<T>,
+    acquired: bool,
 }
 
 impl<T> Future for MailboxFuture<'_, T> {
-    type Output = T;
+    type Output = Result<T, Error>;
 
-    fn poll(self: core::pin::Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let (poll, prev_waker) =
-            critical_section::with(|cs| self.mailbox.inner.borrow(cs).poll_read(cx));
+    fn poll(mut self: core::pin::Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let this = &mut *self;
+        let (poll, prev_waker) = critical_section::with(|cs| {
+            this.mailbox
+                .inner
+                .borrow(cs)
+                .poll_read(&mut this.acquired, cx)
+        });
         drop(prev_waker);
         poll
     }
@@ -117,8 +124,11 @@ impl<T> Future for MailboxFuture<'_, T> {
 
 impl<T> Drop for MailboxFuture<'_, T> {
     fn drop(&mut self) {
-        let prev_waker = critical_section::with(|cs| self.mailbox.inner.borrow(cs).cancel_read());
-        drop(prev_waker);
+        if self.acquired {
+            let prev_waker =
+                critical_section::with(|cs| self.mailbox.inner.borrow(cs).cancel_read());
+            drop(prev_waker);
+        }
     }
 }
 
@@ -239,5 +249,38 @@ mod tests {
         assert_eq!(t, Ok(42));
         assert_eq!(u, Err(Error::AlreadyWaiting));
         assert_eq!(w, None);
+    }
+
+    #[test]
+    fn post_keeps_reader_lock_until_polled() {
+        let mbox = Mailbox::<i32>::new();
+
+        block_on(async {
+            let mut r1 = pin!(mbox.read());
+            assert_eq!(futures::poll!(r1.as_mut()), Poll::Pending);
+
+            assert_eq!(mbox.post(42), None);
+
+            assert_eq!(mbox.try_read(), Err(Error::AlreadyWaiting));
+            assert_eq!(mbox.read().await, Err(Error::AlreadyWaiting));
+
+            assert_eq!(r1.await, Ok(42));
+            assert_eq!(mbox.try_read(), Ok(None));
+        });
+    }
+
+    #[test]
+    fn cancel_read_releases_lock_and_keeps_value() {
+        let mbox = Mailbox::<i32>::new();
+
+        block_on(async {
+            {
+                let mut r1 = pin!(mbox.read());
+                assert_eq!(futures::poll!(r1.as_mut()), Poll::Pending);
+                assert_eq!(mbox.post(99), None);
+            }
+
+            assert_eq!(mbox.try_read(), Ok(Some(99)));
+        });
     }
 }

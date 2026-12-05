@@ -33,6 +33,7 @@ use core::task::{Context, Poll, Waker};
 pub struct Mailbox<T> {
     value: Cell<Option<T>>,
     waker: Cell<Option<Waker>>,
+    has_reader: Cell<bool>,
 }
 
 /// Error returned by [`Mailbox::read`] and [`Mailbox::try_read`].
@@ -80,6 +81,7 @@ impl<T> Mailbox<T> {
         Self {
             value: Cell::new(None),
             waker: Cell::new(None),
+            has_reader: Cell::new(false),
         }
     }
 
@@ -87,29 +89,32 @@ impl<T> Mailbox<T> {
         (self.value.replace(Some(value)), self.waker.take())
     }
 
-    pub(crate) fn check_not_waiting(&self) -> Result<(), Error> {
-        let waker = self.waker.take();
-        if let Some(waker) = waker {
-            // Mailbox busy.
-            // Restore waker and return error.
-            self.waker.set(Some(waker));
-            return Err(Error::AlreadyWaiting);
-        }
-
-        Ok(())
-    }
-
-    pub(crate) fn poll_read(&self, cx: &mut Context<'_>) -> (Poll<T>, Option<Waker>) {
-        match self.value.take() {
-            Some(value) => (Poll::Ready(value), None),
-            None => {
-                let prev_waker = self.waker.replace(Some(cx.waker().clone()));
-                (Poll::Pending, prev_waker)
+    pub(crate) fn poll_read(
+        &self,
+        acquired: &mut bool,
+        cx: &mut Context<'_>,
+    ) -> (Poll<Result<T, Error>>, Option<Waker>) {
+        if !*acquired {
+            if self.has_reader.get() {
+                return (Poll::Ready(Err(Error::AlreadyWaiting)), None);
             }
+            if let Some(value) = self.value.take() {
+                return (Poll::Ready(Ok(value)), None);
+            }
+            self.has_reader.set(true);
+            *acquired = true;
+        } else if let Some(value) = self.value.take() {
+            self.has_reader.set(false);
+            *acquired = false;
+            return (Poll::Ready(Ok(value)), self.waker.take());
         }
+
+        let prev_waker = self.waker.replace(Some(cx.waker().clone()));
+        (Poll::Pending, prev_waker)
     }
 
     pub(crate) fn cancel_read(&self) -> Option<Waker> {
+        self.has_reader.set(false);
         self.waker.take()
     }
 
@@ -135,11 +140,12 @@ impl<T> Mailbox<T> {
     ///
     /// Returns [`Error::AlreadyWaiting`] if another reader is already waiting on this mailbox.
     pub async fn read(&self) -> Result<T, Error> {
-        self.check_not_waiting()?;
+        let fut = MailboxFuture {
+            mailbox: self,
+            acquired: false,
+        };
 
-        let fut = MailboxFuture { mailbox: self };
-
-        Ok(fut.await)
+        fut.await
     }
 
     /// Attempts to take a value from the mailbox without waiting.
@@ -150,7 +156,9 @@ impl<T> Mailbox<T> {
     ///
     /// Returns [`Error::AlreadyWaiting`] if a reader is currently waiting on this mailbox.
     pub fn try_read(&self) -> Result<Option<T>, Error> {
-        self.check_not_waiting()?;
+        if self.has_reader.get() {
+            return Err(Error::AlreadyWaiting);
+        }
 
         Ok(self.value.take())
     }
@@ -158,20 +166,24 @@ impl<T> Mailbox<T> {
 
 struct MailboxFuture<'a, T> {
     mailbox: &'a Mailbox<T>,
+    acquired: bool,
 }
 
 impl<T> Future for MailboxFuture<'_, T> {
-    type Output = T;
+    type Output = Result<T, Error>;
 
-    fn poll(self: core::pin::Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let (poll, _prev_waker) = self.mailbox.poll_read(cx);
+    fn poll(mut self: core::pin::Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let this = &mut *self;
+        let (poll, _prev_waker) = this.mailbox.poll_read(&mut this.acquired, cx);
         poll
     }
 }
 
 impl<T> Drop for MailboxFuture<'_, T> {
     fn drop(&mut self) {
-        let _prev_waker = self.mailbox.cancel_read();
+        if self.acquired {
+            let _prev_waker = self.mailbox.cancel_read();
+        }
     }
 }
 
@@ -292,5 +304,38 @@ mod tests {
         assert_eq!(t, Ok(42));
         assert_eq!(u, Err(Error::AlreadyWaiting));
         assert_eq!(w, None);
+    }
+
+    #[test]
+    fn post_keeps_reader_lock_until_polled() {
+        let mbox = Mailbox::<i32>::new();
+
+        block_on(async {
+            let mut r1 = pin!(mbox.read());
+            assert_eq!(futures::poll!(r1.as_mut()), Poll::Pending);
+
+            assert_eq!(mbox.post(42), None);
+
+            assert_eq!(mbox.try_read(), Err(Error::AlreadyWaiting));
+            assert_eq!(mbox.read().await, Err(Error::AlreadyWaiting));
+
+            assert_eq!(r1.await, Ok(42));
+            assert_eq!(mbox.try_read(), Ok(None));
+        });
+    }
+
+    #[test]
+    fn cancel_read_releases_lock_and_keeps_value() {
+        let mbox = Mailbox::<i32>::new();
+
+        block_on(async {
+            {
+                let mut r1 = pin!(mbox.read());
+                assert_eq!(futures::poll!(r1.as_mut()), Poll::Pending);
+                assert_eq!(mbox.post(99), None);
+            }
+
+            assert_eq!(mbox.try_read(), Ok(Some(99)));
+        });
     }
 }
