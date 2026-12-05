@@ -35,6 +35,12 @@ impl<T> Default for Mailbox<T> {
     }
 }
 
+impl<T: Copy> Mailbox<T> {
+    pub(crate) fn get_value(&self) -> Option<T> {
+        self.value.get()
+    }
+}
+
 impl<T> Mailbox<T> {
     /// Creates empty mailbox.
     pub const fn new() -> Self {
@@ -44,11 +50,41 @@ impl<T> Mailbox<T> {
         }
     }
 
+    pub(crate) fn post_inner(&self, value: T) -> (Option<T>, Option<Waker>) {
+        (self.value.replace(Some(value)), self.waker.take())
+    }
+
+    pub(crate) fn check_not_waiting(&self) -> Result<(), Error> {
+        let waker = self.waker.take();
+        if let Some(waker) = waker {
+            // Mailbox busy.
+            // Restore waker and return error.
+            self.waker.set(Some(waker));
+            return Err(Error::AlreadyWaiting);
+        }
+
+        Ok(())
+    }
+
+    pub(crate) fn poll_read(&self, cx: &mut Context<'_>) -> (Poll<T>, Option<Waker>) {
+        match self.value.take() {
+            Some(value) => (Poll::Ready(value), None),
+            None => {
+                let prev_waker = self.waker.replace(Some(cx.waker().clone()));
+                (Poll::Pending, prev_waker)
+            }
+        }
+    }
+
+    pub(crate) fn cancel_read(&self) -> Option<Waker> {
+        self.waker.take()
+    }
+
     /// Puts value into mailbox, returning previous value.
     pub fn post(&self, value: T) -> Option<T> {
-        let old_value = self.value.replace(Some(value));
+        let (old_value, waker) = self.post_inner(value);
 
-        if let Some(waker) = self.waker.take() {
+        if let Some(waker) = waker {
             waker.wake();
         }
 
@@ -57,13 +93,7 @@ impl<T> Mailbox<T> {
 
     /// Waits for value to be posted and returns it.
     pub async fn read(&self) -> Result<T, Error> {
-        let waker = self.waker.take();
-        if let Some(waker) = waker {
-            // Mailbox busy.
-            // Restore waker and return error.
-            self.waker.set(Some(waker));
-            return Err(Error::AlreadyWaiting);
-        }
+        self.check_not_waiting()?;
 
         let fut = MailboxFuture { mailbox: self };
 
@@ -73,14 +103,7 @@ impl<T> Mailbox<T> {
     /// Reads the value from the mailbox without waiting.
     /// If there is no posted value, returns None.
     pub fn try_read(&self) -> Result<Option<T>, Error> {
-        let waker = self.waker.take();
-
-        if let Some(waker) = waker {
-            // Mailbox busy.
-            // Restore waker and return error.
-            self.waker.set(Some(waker));
-            return Err(Error::AlreadyWaiting);
-        }
+        self.check_not_waiting()?;
 
         Ok(self.value.take())
     }
@@ -94,19 +117,14 @@ impl<T> Future for MailboxFuture<'_, T> {
     type Output = T;
 
     fn poll(self: core::pin::Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        match self.mailbox.value.take() {
-            Some(value) => Poll::Ready(value),
-            None => {
-                self.mailbox.waker.set(Some(cx.waker().clone()));
-                Poll::Pending
-            }
-        }
+        let (poll, _prev_waker) = self.mailbox.poll_read(cx);
+        poll
     }
 }
 
 impl<T> Drop for MailboxFuture<'_, T> {
     fn drop(&mut self) {
-        self.mailbox.waker.set(None);
+        let _prev_waker = self.mailbox.cancel_read();
     }
 }
 

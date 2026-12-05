@@ -1,23 +1,22 @@
 #![deny(unsafe_code)]
 
-use core::cell::Cell;
 use core::fmt::Debug;
 use core::future::Future;
-use core::task::{Context, Poll, Waker};
+use core::task::{Context, Poll};
 use critical_section::Mutex;
 
 pub use crate::mailbox::Error;
 
 /// Mailbox that can be posted from other threads, storing a single value and allowing to wait for it.
 pub struct Mailbox<T> {
-    value: Mutex<Cell<Option<T>>>,
-    waker: Mutex<Cell<Option<Waker>>>,
+    inner: Mutex<crate::mailbox::Mailbox<T>>,
 }
 
 impl<T: Debug + Copy> Debug for Mailbox<T> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let value = critical_section::with(|cs| self.inner.borrow(cs).get_value());
         f.debug_struct("sync::Mailbox")
-            .field("value", &self.value)
+            .field("value", &value)
             .finish_non_exhaustive()
     }
 }
@@ -32,19 +31,14 @@ impl<T> Mailbox<T> {
     /// Creates empty mailbox.
     pub const fn new() -> Self {
         Self {
-            value: Mutex::new(Cell::new(None)),
-            waker: Mutex::new(Cell::new(None)),
+            inner: Mutex::new(crate::mailbox::Mailbox::new()),
         }
     }
 
     /// Puts value into mailbox, returning previous value.
     pub fn post(&self, value: T) -> Option<T> {
-        let (old_value, waker) = critical_section::with(|cs| {
-            (
-                self.value.borrow(cs).replace(Some(value)),
-                self.waker.borrow(cs).take(),
-            )
-        });
+        let (old_value, waker) =
+            critical_section::with(|cs| self.inner.borrow(cs).post_inner(value));
 
         if let Some(waker) = waker {
             waker.wake();
@@ -55,18 +49,7 @@ impl<T> Mailbox<T> {
 
     /// Waits for value to be posted and returns it.
     pub async fn read(&self) -> Result<T, Error> {
-        critical_section::with(|cs| {
-            let waker = self.waker.borrow(cs).take();
-            match waker {
-                Some(waker) => {
-                    // Mailbox busy.
-                    // Restore waker and return error.
-                    self.waker.borrow(cs).set(Some(waker));
-                    Err(Error::AlreadyWaiting)
-                }
-                _ => Ok(()),
-            }
-        })?;
+        critical_section::with(|cs| self.inner.borrow(cs).check_not_waiting())?;
 
         let fut = MailboxFuture { mailbox: self };
 
@@ -76,18 +59,7 @@ impl<T> Mailbox<T> {
     /// Reads the value from the mailbox without waiting.
     /// If there is no posted value, returns None.
     pub fn try_read(&self) -> Result<Option<T>, Error> {
-        critical_section::with(|cs| {
-            let waker = self.waker.borrow(cs).take();
-            match waker {
-                None => Ok(self.value.borrow(cs).take()),
-                Some(_) => {
-                    // Mailbox busy.
-                    // Restore waker and return error.
-                    self.waker.borrow(cs).set(waker);
-                    Err(Error::AlreadyWaiting)
-                }
-            }
-        })
+        critical_section::with(|cs| self.inner.borrow(cs).try_read())
     }
 }
 
@@ -99,19 +71,17 @@ impl<T> Future for MailboxFuture<'_, T> {
     type Output = T;
 
     fn poll(self: core::pin::Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        critical_section::with(|cs| match self.mailbox.value.borrow(cs).take() {
-            Some(value) => Poll::Ready(value),
-            None => {
-                self.mailbox.waker.borrow(cs).set(Some(cx.waker().clone()));
-                Poll::Pending
-            }
-        })
+        let (poll, prev_waker) =
+            critical_section::with(|cs| self.mailbox.inner.borrow(cs).poll_read(cx));
+        drop(prev_waker);
+        poll
     }
 }
 
 impl<T> Drop for MailboxFuture<'_, T> {
     fn drop(&mut self) {
-        critical_section::with(|cs| self.mailbox.waker.borrow(cs).set(None));
+        let prev_waker = critical_section::with(|cs| self.mailbox.inner.borrow(cs).cancel_read());
+        drop(prev_waker);
     }
 }
 
