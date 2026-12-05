@@ -25,7 +25,7 @@ impl<T: Debug + Copy> Debug for Mailbox<T> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("Mailbox")
             .field("value", &self.value)
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
