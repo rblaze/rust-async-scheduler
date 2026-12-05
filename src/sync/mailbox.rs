@@ -1,3 +1,5 @@
+//! Single-slot, thread- and interrupt-safe asynchronous mailbox.
+
 #![deny(unsafe_code)]
 
 use core::fmt::Debug;
@@ -7,7 +9,27 @@ use critical_section::Mutex;
 
 pub use crate::mailbox::Error;
 
-/// Mailbox that can be posted from other threads, storing a single value and allowing to wait for it.
+/// A thread- and interrupt-safe (`Sync` where `T: Send`), single-value asynchronous mailbox.
+///
+/// Synchronized via [`critical_section`], allowing producers in interrupt handlers (ISRs),
+/// other threads, or other executors to call [`Mailbox::post`] while a task awaits
+/// [`Mailbox::read`].
+///
+/// Like [`crate::mailbox::Mailbox`], this mailbox stores only the latest value (returning any
+/// overwritten value from [`Mailbox::post`]) and supports at most one concurrent waiter.
+///
+/// # Examples
+///
+/// ```
+/// use async_scheduler::sync::mailbox::Mailbox;
+///
+/// static MAILBOX: Mailbox<u32> = Mailbox::new();
+///
+/// assert_eq!(MAILBOX.try_read(), Ok(None));
+/// assert_eq!(MAILBOX.post(1), None);
+/// assert_eq!(MAILBOX.post(2), Some(1));
+/// assert_eq!(MAILBOX.try_read(), Ok(Some(2)));
+/// ```
 pub struct Mailbox<T> {
     inner: Mutex<crate::mailbox::Mailbox<T>>,
 }
@@ -28,14 +50,17 @@ impl<T> Default for Mailbox<T> {
 }
 
 impl<T> Mailbox<T> {
-    /// Creates empty mailbox.
+    /// Creates an empty mailbox.
     pub const fn new() -> Self {
         Self {
             inner: Mutex::new(crate::mailbox::Mailbox::new()),
         }
     }
 
-    /// Puts value into mailbox, returning previous value.
+    /// Stores `value` in the mailbox and wakes any waiting reader.
+    ///
+    /// If the mailbox already contained an unread value, it is replaced and returned. The
+    /// reader's [`core::task::Waker`] is invoked outside the critical section.
     pub fn post(&self, value: T) -> Option<T> {
         let (old_value, waker) =
             critical_section::with(|cs| self.inner.borrow(cs).post_inner(value));
@@ -47,7 +72,14 @@ impl<T> Mailbox<T> {
         old_value
     }
 
-    /// Waits for value to be posted and returns it.
+    /// Waits for a value to be posted, removes it from the mailbox, and returns it.
+    ///
+    /// If a value is already present when polled, it is returned immediately. Dropping the
+    /// returned future before completion cancels the wait without consuming any value.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::AlreadyWaiting`] if another reader is already waiting on this mailbox.
     pub async fn read(&self) -> Result<T, Error> {
         critical_section::with(|cs| self.inner.borrow(cs).check_not_waiting())?;
 
@@ -56,8 +88,13 @@ impl<T> Mailbox<T> {
         Ok(fut.await)
     }
 
-    /// Reads the value from the mailbox without waiting.
-    /// If there is no posted value, returns None.
+    /// Attempts to take a value from the mailbox without waiting.
+    ///
+    /// Returns `Ok(None)` if the mailbox is currently empty.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::AlreadyWaiting`] if a reader is currently waiting on this mailbox.
     pub fn try_read(&self) -> Result<Option<T>, Error> {
         critical_section::with(|cs| self.inner.borrow(cs).try_read())
     }

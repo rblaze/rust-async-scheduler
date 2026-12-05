@@ -1,3 +1,5 @@
+//! Single-slot, thread-local asynchronous mailbox.
+
 #![deny(unsafe_code)]
 
 use core::cell::Cell;
@@ -7,16 +9,40 @@ use core::task::{Context, Poll, Waker};
 
 use thiserror::Error;
 
-/// Thread-unsafe mailbox, storing a single value and allowing to wait for it.
+/// A thread-local (`!Sync`), single-value asynchronous mailbox.
+///
+/// `Mailbox` holds at most one value of type `T` at a time:
+/// - [`Mailbox::post`] stores a new value (overwriting and returning any unread previous value)
+///   and wakes a waiting reader if one is registered.
+/// - [`Mailbox::read`] asynchronously waits for and takes the value. Only a single waiter is
+///   supported at a time; concurrent [`Mailbox::read`] or [`Mailbox::try_read`] calls fail with
+///   [`Error::AlreadyWaiting`].
+///
+/// For sharing across threads, executors, or interrupt handlers, use
+/// [`crate::sync::mailbox::Mailbox`].
+///
+/// # Examples
+///
+/// ```
+/// use async_scheduler::mailbox::Mailbox;
+///
+/// let mbox = Mailbox::new();
+/// assert_eq!(mbox.try_read(), Ok(None));
+/// assert_eq!(mbox.post(10), None);
+/// assert_eq!(mbox.post(20), Some(10));
+/// assert_eq!(mbox.try_read(), Ok(Some(20)));
+/// ```
 pub struct Mailbox<T> {
     value: Cell<Option<T>>,
     waker: Cell<Option<Waker>>,
 }
 
+/// Error returned by [`Mailbox::read`] and [`Mailbox::try_read`].
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Ord, PartialOrd, Error)]
 pub enum Error {
-    /// Someone already waiting for this mailbox.
-    /// It doesn't support multiple waiters.
+    /// Another task is already waiting on this mailbox.
+    ///
+    /// Only a single concurrent waiter is supported.
     #[error("mailbox already awaited")]
     AlreadyWaiting,
 }
@@ -42,7 +68,7 @@ impl<T: Copy> Mailbox<T> {
 }
 
 impl<T> Mailbox<T> {
-    /// Creates empty mailbox.
+    /// Creates an empty mailbox.
     pub const fn new() -> Self {
         Self {
             value: Cell::new(None),
@@ -80,7 +106,9 @@ impl<T> Mailbox<T> {
         self.waker.take()
     }
 
-    /// Puts value into mailbox, returning previous value.
+    /// Stores `value` in the mailbox and wakes any waiting reader.
+    ///
+    /// If the mailbox already contained an unread value, it is replaced and returned.
     pub fn post(&self, value: T) -> Option<T> {
         let (old_value, waker) = self.post_inner(value);
 
@@ -91,7 +119,14 @@ impl<T> Mailbox<T> {
         old_value
     }
 
-    /// Waits for value to be posted and returns it.
+    /// Waits for a value to be posted, removes it from the mailbox, and returns it.
+    ///
+    /// If a value is already present when polled, it is returned immediately. Dropping the
+    /// returned future before completion cancels the wait without consuming any value.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::AlreadyWaiting`] if another reader is already waiting on this mailbox.
     pub async fn read(&self) -> Result<T, Error> {
         self.check_not_waiting()?;
 
@@ -100,8 +135,13 @@ impl<T> Mailbox<T> {
         Ok(fut.await)
     }
 
-    /// Reads the value from the mailbox without waiting.
-    /// If there is no posted value, returns None.
+    /// Attempts to take a value from the mailbox without waiting.
+    ///
+    /// Returns `Ok(None)` if the mailbox is currently empty.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::AlreadyWaiting`] if a reader is currently waiting on this mailbox.
     pub fn try_read(&self) -> Result<Option<T>, Error> {
         self.check_not_waiting()?;
 
