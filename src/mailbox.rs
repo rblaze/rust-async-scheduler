@@ -37,7 +37,7 @@ pub struct Mailbox<T> {
 }
 
 /// Error returned by [`Mailbox::read`] and [`Mailbox::try_read`].
-#[derive(Debug, Clone, Copy, Eq, PartialEq, Ord, PartialOrd)]
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub enum Error {
     /// Another task is already waiting on this mailbox.
     ///
@@ -109,7 +109,16 @@ impl<T> Mailbox<T> {
             return (Poll::Ready(Ok(value)), self.waker.take());
         }
 
-        let prev_waker = self.waker.replace(Some(cx.waker().clone()));
+        let prev_waker = match self.waker.take() {
+            Some(waker) if waker.will_wake(cx.waker()) => {
+                self.waker.set(Some(waker));
+                None
+            }
+            other => {
+                self.waker.set(Some(cx.waker().clone()));
+                other
+            }
+        };
         (Poll::Pending, prev_waker)
     }
 
