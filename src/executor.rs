@@ -1,7 +1,9 @@
 use core::cell::Cell;
+use core::mem::ManuallyDrop;
 use core::sync::atomic::Ordering;
 use core::task::{Context, Poll, Waker};
 
+use critical_section::Mutex;
 use futures::FutureExt;
 use futures::task::LocalFutureObj;
 use portable_atomic::AtomicBool;
@@ -24,28 +26,10 @@ pub(crate) trait Executor: core::fmt::Debug {
     fn wakeup_task_at(&self, task_index: usize, time: Instant) -> Poll<()>;
     /// Mark task as ready to run
     fn set_task_runnable(&self, task_index: usize);
-}
-
-#[derive(Debug, Copy, Clone, PartialEq, Eq)]
-enum TaskState {
-    Runnable,
-    Waiting(Option<Instant>),
-}
-
-impl TaskState {
-    fn is_runnable(&self, tick: Instant) -> bool {
-        match self {
-            TaskState::Runnable => true,
-            TaskState::Waiting(Some(expected_tick)) => *expected_tick <= tick,
-            _ => false,
-        }
-    }
-}
-
-#[derive(Debug)]
-struct TaskInfo {
-    waker: WakerInfo,
-    state: Cell<TaskState>,
+    /// Increments active cloned waker count
+    fn on_waker_clone(&self);
+    /// Decrements active cloned waker count
+    fn on_waker_drop(&self);
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -60,50 +44,45 @@ enum RunResult {
     NoMoreTasks,
 }
 
-impl RunResult {
-    fn from_task_state(state: Option<TaskState>) -> Self {
-        match state {
-            Some(TaskState::Runnable) => RunResult::RunAgain,
-            Some(TaskState::Waiting(Some(tick))) => RunResult::WaitForTick(tick),
-            Some(TaskState::Waiting(None)) => RunResult::WaitForEvent,
-            None => RunResult::NoMoreTasks,
-        }
-    }
+#[derive(Debug, Clone, Copy)]
+struct WakerCount {
+    active: usize,
+    shutting_down: bool,
 }
 
 #[derive(Debug)]
 pub struct LocalExecutor<'a, const N: usize> {
     env: &'a dyn Environment,
-    // Space for tasks to run.
-    tasks: [Option<TaskInfo>; N],
+    runnable: [AtomicBool; N],
+    deadlines: [Mutex<Cell<Option<Instant>>>; N],
     wakeup_event: AtomicBool,
+    waker_count: Mutex<Cell<WakerCount>>,
 }
 
 impl<'a, const N: usize> LocalExecutor<'a, N> {
     pub fn new(env: &'a dyn Environment) -> Self {
         Self {
             env,
-            tasks: [const { None }; N],
+            runnable: [const { AtomicBool::new(true) }; N],
+            deadlines: [const { Mutex::new(Cell::new(None)) }; N],
             wakeup_event: AtomicBool::new(false),
+            waker_count: Mutex::new(Cell::new(WakerCount {
+                active: 0,
+                shutting_down: false,
+            })),
         }
     }
 
     // Run all futures to completion.
-    pub fn run(mut self, mut futures: [LocalFutureObj<'_, ()>; N]) {
-        for index in 0..N {
-            self.tasks[index] = Some(TaskInfo {
-                waker: WakerInfo::new(index, unsafe {
-                    core::mem::transmute::<*const dyn Executor, *const dyn Executor>(
-                        &self as *const dyn Executor,
-                    )
-                }),
-                state: Cell::new(TaskState::Runnable),
-            });
-        }
+    pub fn run(self, mut futures: [LocalFutureObj<'_, ()>; N]) {
+        let exec_ptr: *const (dyn Executor + '_) = &self;
+        let wakers: [WakerInfo<'_>; N] =
+            core::array::from_fn(|index| WakerInfo::new(index, exec_ptr));
+        let mut finished = [false; N];
 
         loop {
-            match self.run_once(&mut futures) {
-                RunResult::RunAgain => continue,
+            match self.run_once(&wakers, &mut futures, &mut finished) {
+                RunResult::RunAgain => {}
                 RunResult::WaitForTick(tick) => self
                     .env
                     .wait_for_event_with_deadline(&self.wakeup_event, Some(tick)),
@@ -113,44 +92,122 @@ impl<'a, const N: usize> LocalExecutor<'a, N> {
                 RunResult::NoMoreTasks => break,
             }
         }
+
+        // Wait for any in-flight cloned wakers on other threads/contexts to finish
+        // before `wakers` and `self` are dropped from the stack.
+        self.wait_for_outstanding_wakers();
+    }
+
+    fn wait_for_outstanding_wakers(&self) {
+        let immediate_done = critical_section::with(|cs| {
+            let mut count = self.waker_count.borrow(cs).get();
+            count.shutting_down = true;
+            self.waker_count.borrow(cs).set(count);
+            if count.active == 0 {
+                true
+            } else {
+                self.wakeup_event.store(false, Ordering::SeqCst);
+                false
+            }
+        });
+
+        if immediate_done {
+            return;
+        }
+
+        loop {
+            self.env
+                .wait_for_event_with_deadline(&self.wakeup_event, None);
+
+            let done = critical_section::with(|cs| {
+                if self.waker_count.borrow(cs).get().active == 0 {
+                    true
+                } else {
+                    self.wakeup_event.store(false, Ordering::SeqCst);
+                    false
+                }
+            });
+
+            if done {
+                break;
+            }
+        }
     }
 
     // Polls all tasks once
-    fn run_once(&mut self, futures: &mut [LocalFutureObj<'_, ()>; N]) -> RunResult {
+    fn run_once(
+        &self,
+        wakers: &[WakerInfo<'_>; N],
+        futures: &mut [LocalFutureObj<'_, ()>; N],
+        finished: &mut [bool; N],
+    ) -> RunResult {
         // Clear wakeup flag, it already activated this loop.
-        self.wakeup_event.store(false, Ordering::Release);
+        self.wakeup_event.store(false, Ordering::SeqCst);
 
         futures
             .iter_mut()
             .enumerate()
-            .map(|(task_index, future)| self.run_task(task_index, future))
+            .map(|(task_index, future)| {
+                self.run_task(
+                    task_index,
+                    &wakers[task_index],
+                    future,
+                    &mut finished[task_index],
+                )
+            })
             .min()
             .unwrap_or(RunResult::NoMoreTasks)
     }
 
-    fn run_task(&mut self, task_index: usize, future: &mut LocalFutureObj<'_, ()>) -> RunResult {
-        let t = &mut self.tasks[task_index];
+    fn run_task(
+        &self,
+        task_index: usize,
+        waker_info: &WakerInfo<'_>,
+        future: &mut LocalFutureObj<'_, ()>,
+        is_finished: &mut bool,
+    ) -> RunResult {
+        if *is_finished {
+            return RunResult::NoMoreTasks;
+        }
 
-        if let Some(task) = t
-            && task.state.get().is_runnable(self.env.ticks())
-        {
-            let waker = unsafe { Waker::from_raw(task.waker.to_raw_waker()) };
+        let now = self.env.ticks();
+        let was_runnable = self.runnable[task_index].load(Ordering::SeqCst);
+        let deadline_reached = critical_section::with(|cs| {
+            self.deadlines[task_index]
+                .borrow(cs)
+                .get()
+                .is_some_and(|expected_tick| expected_tick <= now)
+        });
+
+        if was_runnable || deadline_reached {
+            let waker = ManuallyDrop::new(unsafe { Waker::from_raw(waker_info.to_raw_waker()) });
             let mut context = Context::from_waker(&waker);
 
-            // Let sleep and yield futures update this field.
-            task.state.set(TaskState::Waiting(None));
+            // Clear runnable state and previous deadline so sleep and yield futures can set new ones.
+            self.runnable[task_index].store(false, Ordering::SeqCst);
+            critical_section::with(|cs| {
+                self.deadlines[task_index].borrow(cs).set(None);
+            });
 
             if future.poll_unpin(&mut context).is_ready() {
-                // Task finished
-                *t = None;
+                *is_finished = true;
+                return RunResult::NoMoreTasks;
             }
         }
 
-        RunResult::from_task_state(t.as_ref().map(|task| task.state.get()))
+        if self.runnable[task_index].load(Ordering::SeqCst) {
+            RunResult::RunAgain
+        } else if let Some(tick) =
+            critical_section::with(|cs| self.deadlines[task_index].borrow(cs).get())
+        {
+            RunResult::WaitForTick(tick)
+        } else {
+            RunResult::WaitForEvent
+        }
     }
 }
 
-impl<'a, const N: usize> Executor for LocalExecutor<'a, N> {
+impl<const N: usize> Executor for LocalExecutor<'_, N> {
     fn current_time(&self) -> Instant {
         self.env.ticks()
     }
@@ -161,19 +218,13 @@ impl<'a, const N: usize> Executor for LocalExecutor<'a, N> {
         if self.env.ticks() >= time {
             Poll::Ready(())
         } else {
-            // This function is supposed to be called only for currently running task.
-            self.tasks[task_index]
-                .as_ref()
-                .expect("wakeup_task_at() called for finished task")
-                .state
-                .update(|state| {
-                    // Check if the task is already scheduled to wakeup at earlier time.
-                    if state.is_runnable(time) {
-                        state
-                    } else {
-                        TaskState::Waiting(Some(time))
-                    }
-                });
+            critical_section::with(|cs| {
+                let deadline = self.deadlines[task_index].borrow(cs);
+                match deadline.get() {
+                    Some(existing) if existing <= time => {}
+                    _ => deadline.set(Some(time)),
+                }
+            });
 
             Poll::Pending
         }
@@ -181,13 +232,33 @@ impl<'a, const N: usize> Executor for LocalExecutor<'a, N> {
 
     fn set_task_runnable(&self, task_index: usize) {
         debug_assert!(task_index < N);
-        self.tasks[task_index]
-            .as_ref()
-            .expect("set_task_runnable() called for finished task")
-            .state
-            .set(TaskState::Runnable);
+        self.runnable[task_index].store(true, Ordering::SeqCst);
+        self.wakeup_event.store(true, Ordering::SeqCst);
+    }
 
-        self.wakeup_event.store(true, Ordering::Release);
+    fn on_waker_clone(&self) {
+        critical_section::with(|cs| {
+            let mut count = self.waker_count.borrow(cs).get();
+            count.active = count
+                .active
+                .checked_add(1)
+                .expect("waker reference count overflow");
+            self.waker_count.borrow(cs).set(count);
+        });
+    }
+
+    fn on_waker_drop(&self) {
+        critical_section::with(|cs| {
+            let mut count = self.waker_count.borrow(cs).get();
+            count.active = count
+                .active
+                .checked_sub(1)
+                .expect("waker reference count underflow");
+            self.waker_count.borrow(cs).set(count);
+            if count.active == 0 && count.shutting_down {
+                self.wakeup_event.store(true, Ordering::SeqCst);
+            }
+        });
     }
 }
 
@@ -220,5 +291,57 @@ mod tests {
         }
         // Check that task was actually run
         assert_eq!(v, 3);
+    }
+
+    #[test]
+    fn waking_finished_task_is_harmless() {
+        let env = TestEnvironment::new();
+        let saved_waker: Cell<Option<Waker>> = Cell::new(None);
+        let mut second_task_done = false;
+
+        {
+            let mut f1 = pin!(core::future::poll_fn(|cx| {
+                saved_waker.set(Some(cx.waker().clone()));
+                Poll::Ready(())
+            }));
+            let mut f2 = pin!(async {
+                crate::yield_once().await;
+                if let Some(waker) = saved_waker.take() {
+                    waker.wake_by_ref();
+                    waker.wake();
+                }
+                second_task_done = true;
+            });
+
+            LocalExecutor::new(&env)
+                .run([LocalFutureObj::new(&mut f1), LocalFutureObj::new(&mut f2)]);
+        }
+
+        assert!(second_task_done);
+    }
+
+    #[test]
+    fn in_flight_waker_from_other_thread_waits_before_drop() {
+        let (tx, rx) = std::sync::mpsc::channel::<Waker>();
+        let woke = AtomicBool::new(false);
+
+        std::thread::scope(|s| {
+            let woke_ref = &woke;
+            s.spawn(move || {
+                let waker = rx.recv().expect("failed to receive waker");
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                woke_ref.store(true, Ordering::SeqCst);
+                waker.wake();
+            });
+
+            let env = TestEnvironment::new();
+            let mut f = pin!(core::future::poll_fn(|cx| {
+                tx.send(cx.waker().clone()).expect("failed to send waker");
+                Poll::Ready(())
+            }));
+
+            LocalExecutor::new(&env).run([LocalFutureObj::new(&mut f)]);
+            assert!(woke.load(Ordering::SeqCst));
+        });
     }
 }

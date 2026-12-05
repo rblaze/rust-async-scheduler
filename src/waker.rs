@@ -3,13 +3,13 @@ use core::task::{RawWaker, RawWakerVTable, Waker};
 use crate::executor::Executor;
 
 #[derive(Debug)]
-pub(crate) struct WakerInfo {
+pub(crate) struct WakerInfo<'e> {
     task_index: usize,
-    executor: *const dyn Executor,
+    executor: *const (dyn Executor + 'e),
 }
 
-impl WakerInfo {
-    pub fn new(task_index: usize, executor: *const dyn Executor) -> Self {
+impl<'e> WakerInfo<'e> {
+    pub fn new(task_index: usize, executor: *const (dyn Executor + 'e)) -> Self {
         Self {
             task_index,
             executor,
@@ -21,7 +21,7 @@ impl WakerInfo {
         RawWaker::new(ptr, &WAKER_VTABLE)
     }
 
-    pub fn executor(&self) -> &dyn Executor {
+    pub fn executor(&self) -> &(dyn Executor + 'e) {
         unsafe { self.executor.as_ref().expect("executor is null") }
     }
 
@@ -29,12 +29,27 @@ impl WakerInfo {
         self.task_index
     }
 
+    fn clone_waker(&self) -> RawWaker {
+        self.executor().on_waker_clone();
+        self.to_raw_waker()
+    }
+
+    fn wake_and_drop(&self) {
+        let executor = self.executor();
+        executor.set_task_runnable(self.task_index);
+        executor.on_waker_drop();
+    }
+
     fn wake_task(&self) {
         self.executor().set_task_runnable(self.task_index);
     }
+
+    fn drop_waker(&self) {
+        self.executor().on_waker_drop();
+    }
 }
 
-pub(crate) fn from_waker(waker: &Waker) -> &WakerInfo {
+pub(crate) fn from_waker<'a>(waker: &'a Waker) -> &'a WakerInfo<'a> {
     assert!(
         core::ptr::eq(waker.vtable(), &WAKER_VTABLE),
         "async-scheduler future polled with foreign or wrapped Waker"
@@ -43,7 +58,7 @@ pub(crate) fn from_waker(waker: &Waker) -> &WakerInfo {
     unsafe {
         waker
             .data()
-            .cast::<WakerInfo>()
+            .cast::<WakerInfo<'a>>()
             .as_ref()
             .expect("waker has null data pointer")
     }
@@ -51,23 +66,33 @@ pub(crate) fn from_waker(waker: &Waker) -> &WakerInfo {
 
 static WAKER_VTABLE: RawWakerVTable = RawWakerVTable::new(
     // clone()
-    |ptr| RawWaker::new(ptr, &WAKER_VTABLE),
+    |ptr| unsafe {
+        debug_assert!(!ptr.is_null());
+        let waker = &*ptr.cast::<WakerInfo<'_>>();
+
+        waker.clone_waker()
+    },
     // wake()
     |ptr| unsafe {
         debug_assert!(!ptr.is_null());
-        let waker = &*ptr.cast::<WakerInfo>();
+        let waker = &*ptr.cast::<WakerInfo<'_>>();
 
-        waker.wake_task();
+        waker.wake_and_drop();
     },
     // wake_by_ref()
     |ptr| unsafe {
         debug_assert!(!ptr.is_null());
-        let waker = &*ptr.cast::<WakerInfo>();
+        let waker = &*ptr.cast::<WakerInfo<'_>>();
 
         waker.wake_task();
     },
     // drop()
-    |_| {},
+    |ptr| unsafe {
+        debug_assert!(!ptr.is_null());
+        let waker = &*ptr.cast::<WakerInfo<'_>>();
+
+        waker.drop_waker();
+    },
 );
 
 #[cfg(test)]
