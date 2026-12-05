@@ -12,8 +12,48 @@ impl Instant {
         Self(ticks)
     }
 
-    pub fn ticks(&self) -> i64 {
+    pub const fn ticks(&self) -> i64 {
         self.0
+    }
+
+    /// Adds a [`Duration`], returning `None` if overflow occurred.
+    pub const fn checked_add(self, rhs: Duration) -> Option<Self> {
+        match self.0.checked_add(rhs.0) {
+            Some(ticks) => Some(Self(ticks)),
+            None => None,
+        }
+    }
+
+    /// Subtracts a [`Duration`], returning `None` if overflow occurred.
+    pub const fn checked_sub(self, rhs: Duration) -> Option<Self> {
+        match self.0.checked_sub(rhs.0) {
+            Some(ticks) => Some(Self(ticks)),
+            None => None,
+        }
+    }
+
+    /// Returns the [`Duration`] elapsed since `earlier` (which may be negative if `earlier` is
+    /// later than `self`), or `None` if overflow occurred.
+    pub const fn checked_duration_since(self, earlier: Self) -> Option<Duration> {
+        match self.0.checked_sub(earlier.0) {
+            Some(ticks) => Some(Duration(ticks)),
+            None => None,
+        }
+    }
+
+    /// Saturating `Instant + Duration`. Clamps at [`Instant::MIN`] or [`Instant::MAX`].
+    pub const fn saturating_add(self, rhs: Duration) -> Self {
+        Self(self.0.saturating_add(rhs.0))
+    }
+
+    /// Saturating `Instant - Duration`. Clamps at [`Instant::MIN`] or [`Instant::MAX`].
+    pub const fn saturating_sub(self, rhs: Duration) -> Self {
+        Self(self.0.saturating_sub(rhs.0))
+    }
+
+    /// Saturating `Instant - Instant`. Clamps at [`Duration::MIN`] or [`Duration::MAX`].
+    pub const fn saturating_duration_since(self, earlier: Self) -> Duration {
+        Duration(self.0.saturating_sub(earlier.0))
     }
 }
 
@@ -35,8 +75,55 @@ impl Duration {
         Self(ticks)
     }
 
-    pub fn ticks(&self) -> i64 {
+    pub const fn ticks(&self) -> i64 {
         self.0
+    }
+
+    /// Checked `Duration + Duration`, returning `None` if overflow occurred.
+    pub const fn checked_add(self, rhs: Self) -> Option<Self> {
+        match self.0.checked_add(rhs.0) {
+            Some(ticks) => Some(Self(ticks)),
+            None => None,
+        }
+    }
+
+    /// Checked `Duration - Duration`, returning `None` if overflow occurred.
+    pub const fn checked_sub(self, rhs: Self) -> Option<Self> {
+        match self.0.checked_sub(rhs.0) {
+            Some(ticks) => Some(Self(ticks)),
+            None => None,
+        }
+    }
+
+    /// Checked `Duration * i64`, returning `None` if overflow occurred.
+    pub const fn checked_mul(self, rhs: i64) -> Option<Self> {
+        match self.0.checked_mul(rhs) {
+            Some(ticks) => Some(Self(ticks)),
+            None => None,
+        }
+    }
+
+    /// Checked `Duration / i64`, returning `None` if `rhs == 0` or `Duration::MIN / -1` overflows.
+    pub const fn checked_div(self, rhs: i64) -> Option<Self> {
+        match self.0.checked_div(rhs) {
+            Some(ticks) => Some(Self(ticks)),
+            None => None,
+        }
+    }
+
+    /// Saturating `Duration + Duration`. Clamps at [`Duration::MIN`] or [`Duration::MAX`].
+    pub const fn saturating_add(self, rhs: Self) -> Self {
+        Self(self.0.saturating_add(rhs.0))
+    }
+
+    /// Saturating `Duration - Duration`. Clamps at [`Duration::MIN`] or [`Duration::MAX`].
+    pub const fn saturating_sub(self, rhs: Self) -> Self {
+        Self(self.0.saturating_sub(rhs.0))
+    }
+
+    /// Saturating `Duration * i64`. Clamps at [`Duration::MIN`] or [`Duration::MAX`].
+    pub const fn saturating_mul(self, rhs: i64) -> Self {
+        Self(self.0.saturating_mul(rhs))
     }
 }
 
@@ -164,5 +251,50 @@ mod tests {
     fn test_duration_div() {
         let a = Duration::new(10);
         assert_eq!(a / 2, Duration::new(5));
+    }
+
+    #[test]
+    fn test_checked_and_saturating_instant_ops() {
+        assert_eq!(Instant::MAX.checked_add(Duration::new(1)), None);
+        assert_eq!(Instant::MIN.checked_sub(Duration::new(1)), None);
+        assert_eq!(Instant::MAX.checked_duration_since(Instant::new(-1)), None);
+
+        assert_eq!(Instant::MAX.saturating_add(Duration::new(1)), Instant::MAX);
+        assert_eq!(Instant::MIN.saturating_sub(Duration::new(1)), Instant::MIN);
+        assert_eq!(
+            Instant::MAX.saturating_duration_since(Instant::new(-1)),
+            Duration::MAX
+        );
+    }
+
+    #[test]
+    fn test_checked_and_saturating_duration_ops() {
+        assert_eq!(Duration::MAX.checked_add(Duration::new(1)), None);
+        assert_eq!(Duration::MIN.checked_sub(Duration::new(1)), None);
+        assert_eq!(Duration::MAX.checked_mul(2), None);
+        assert_eq!(Duration::new(10).checked_div(0), None);
+        assert_eq!(Duration::MIN.checked_div(-1), None);
+
+        assert_eq!(
+            Duration::MAX.saturating_add(Duration::new(1)),
+            Duration::MAX
+        );
+        assert_eq!(
+            Duration::MIN.saturating_sub(Duration::new(1)),
+            Duration::MIN
+        );
+        assert_eq!(Duration::MAX.saturating_mul(2), Duration::MAX);
+    }
+
+    #[test]
+    #[should_panic]
+    fn test_duration_div_zero_panics() {
+        let _ = Duration::new(10) / 0;
+    }
+
+    #[test]
+    #[should_panic]
+    fn test_duration_div_min_neg_one_panics() {
+        let _ = Duration::MIN / -1;
     }
 }

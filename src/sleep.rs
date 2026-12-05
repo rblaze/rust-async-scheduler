@@ -57,4 +57,19 @@ mod tests {
 
         LocalExecutor::new(&env).run([fo]);
     }
+
+    #[test]
+    fn sleep_saturates_extreme_durations() {
+        crate::test_utils::block_on(async {
+            // Advance past tick 0 so `now + Duration::MAX` would overflow without saturation.
+            crate::sleep(Duration::new(5)).await;
+            crate::sleep(Duration::MIN).await;
+
+            let mut max_sleep = pin!(crate::sleep(Duration::MAX));
+            assert_eq!(
+                futures::poll!(max_sleep.as_mut()),
+                core::task::Poll::Pending
+            );
+        });
+    }
 }

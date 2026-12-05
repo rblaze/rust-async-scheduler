@@ -22,7 +22,7 @@ pub async fn yield_once() {
 
 /// Returns awaitable that pauses execution for `duration`.
 pub async fn sleep(duration: time::Duration) {
-    sleep::Sleep::new(now().await + duration).await
+    sleep::Sleep::new(now().await.saturating_add(duration)).await
 }
 
 /// Returns current time as provided by environment.
