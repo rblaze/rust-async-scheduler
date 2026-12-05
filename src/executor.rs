@@ -11,11 +11,35 @@ use portable_atomic::AtomicBool;
 use crate::time::Instant;
 use crate::waker::WakerInfo;
 
-pub trait Environment: core::fmt::Debug {
-    /// Sleeps until `event` becomes true or `tick` is reached.
-    /// Early return is okay but causes performance overhead.
+/// Hardware or OS abstraction providing timekeeping and low-power waiting for a [`LocalExecutor`].
+///
+/// Typically instantiated once per executor (e.g., one per core or OS/RTOS thread).
+pub trait Environment: Sync + core::fmt::Debug {
+    /// Blocks until `event` is `true` or `tick` is reached.
+    ///
+    /// # Contract
+    ///
+    /// This wait is **level-triggered**: implementations must atomically check `event` (using at
+    /// least [`Ordering::Acquire`]) and current time before sleeping, returning **immediately** if
+    /// `event` is already `true` or if `tick` is `Some(deadline)` with `self.ticks() >= deadline`.
+    ///
+    /// Spurious early returns are permitted at the cost of an extra poll pass.
     fn wait_for_event_with_deadline(&self, event: &AtomicBool, tick: Option<Instant>);
-    /// Gets current tick count.
+
+    /// Wakes the execution context currently blocked in
+    /// [`Environment::wait_for_event_with_deadline`].
+    ///
+    /// Called after the executor's wakeup `event` flag has been set to `true`. Implementations
+    /// must be safe to call from any thread, core, or interrupt handler, including inside a
+    /// [`critical_section`].
+    ///
+    /// The default implementation is a no-op, which suffices on single-core bare-metal MCUs where
+    /// wakeups only originate from same-core hardware interrupts (whose exit wakes `WFI`
+    /// automatically). Multi-core (`SEV` / inter-core interrupt), RTOS, and OS-thread
+    /// environments must override this method.
+    fn notify(&self) {}
+
+    /// Gets current monotonic tick count.
     fn ticks(&self) -> Instant;
 }
 
@@ -234,6 +258,7 @@ impl<const N: usize> Executor for LocalExecutor<'_, N> {
         debug_assert!(task_index < N);
         self.runnable[task_index].store(true, Ordering::SeqCst);
         self.wakeup_event.store(true, Ordering::SeqCst);
+        self.env.notify();
     }
 
     fn on_waker_clone(&self) {
@@ -257,6 +282,7 @@ impl<const N: usize> Executor for LocalExecutor<'_, N> {
             self.waker_count.borrow(cs).set(count);
             if count.active == 0 && count.shutting_down {
                 self.wakeup_event.store(true, Ordering::SeqCst);
+                self.env.notify();
             }
         });
     }
@@ -342,6 +368,83 @@ mod tests {
 
             LocalExecutor::new(&env).run([LocalFutureObj::new(&mut f)]);
             assert!(woke.load(Ordering::SeqCst));
+        });
+    }
+
+    #[derive(Debug)]
+    struct ThreadParkEnv {
+        thread: std::thread::Thread,
+    }
+
+    impl ThreadParkEnv {
+        fn for_current_thread() -> Self {
+            Self {
+                thread: std::thread::current(),
+            }
+        }
+    }
+
+    impl Environment for ThreadParkEnv {
+        fn wait_for_event_with_deadline(&self, event: &AtomicBool, tick: Option<Instant>) {
+            let start = std::time::Instant::now();
+            while !event.load(Ordering::SeqCst) {
+                if tick.is_some_and(|deadline| self.ticks() >= deadline) {
+                    return;
+                }
+                std::thread::park_timeout(std::time::Duration::from_secs(2));
+                assert!(
+                    start.elapsed() < std::time::Duration::from_secs(2),
+                    "timed out waiting for cross-executor notify()"
+                );
+            }
+        }
+
+        fn notify(&self) {
+            self.thread.unpark();
+        }
+
+        fn ticks(&self) -> Instant {
+            Instant::new(0)
+        }
+    }
+
+    #[test]
+    fn multi_executor_mailbox_ping_pong() {
+        fn assert_send_sync<T: Send + Sync>() {}
+        assert_send_sync::<LocalExecutor<'_, 2>>();
+
+        let mbox_ab = crate::sync::mailbox::Mailbox::<u32>::new();
+        let mbox_ba = crate::sync::mailbox::Mailbox::<u32>::new();
+
+        std::thread::scope(|s| {
+            let mbox_ab_ref = &mbox_ab;
+            let mbox_ba_ref = &mbox_ba;
+
+            s.spawn(move || {
+                let env_a = ThreadParkEnv::for_current_thread();
+                let mut f_a = pin!(async {
+                    for i in 0..50_u32 {
+                        mbox_ab_ref.post(i);
+                        let reply = mbox_ba_ref.read().await.expect("executor A read failed");
+                        assert_eq!(reply, i + 1);
+                    }
+                });
+
+                LocalExecutor::new(&env_a).run([LocalFutureObj::new(&mut f_a)]);
+            });
+
+            s.spawn(move || {
+                let env_b = ThreadParkEnv::for_current_thread();
+                let mut f_b = pin!(async {
+                    for i in 0..50_u32 {
+                        let msg = mbox_ab_ref.read().await.expect("executor B read failed");
+                        assert_eq!(msg, i);
+                        mbox_ba_ref.post(msg + 1);
+                    }
+                });
+
+                LocalExecutor::new(&env_b).run([LocalFutureObj::new(&mut f_b)]);
+            });
         });
     }
 }

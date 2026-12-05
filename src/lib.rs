@@ -11,9 +11,10 @@ mod waker;
 mod yield_once;
 
 // Implementation constraints:
-// * tasks are bound to the executor when run is called and can't migrate to other executors
-// * no async functions in this crate are called from third-party executors (such as tokio)
-// * number of tasks is small and running through the entire list on each iteration is okay
+// * tasks are bound to their home executor when `run` is called and can't migrate to other executors
+// * multiple executors (across cores, threads, or interrupt priorities) can communicate via `sync` primitives
+// * task-bound futures (`sleep`, `now`) must not be polled from third-party executors (such as tokio)
+// * number of tasks per executor is small and scanning the entire list on each iteration is okay
 
 /// Reschedules current task for the next executor run.
 pub async fn yield_once() {

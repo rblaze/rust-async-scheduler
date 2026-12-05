@@ -1,26 +1,26 @@
-use std::cell::Cell;
 use std::default::Default;
+use std::sync::atomic::{AtomicI64, Ordering};
 
 use futures::Future;
 use portable_atomic::AtomicBool;
 
 use crate::executor::{Environment, LocalExecutor};
-use crate::time::{Duration, Instant};
+use crate::time::Instant;
 
 #[derive(Debug)]
 pub(crate) struct TestEnvironment {
-    tick: Cell<Instant>,
+    tick: AtomicI64,
 }
 
 impl TestEnvironment {
     pub fn new() -> Self {
         Self {
-            tick: Cell::new(Instant::new(0)),
+            tick: AtomicI64::new(0),
         }
     }
 
     pub fn current_tick(&self) -> Instant {
-        self.tick.get()
+        Instant::new(self.tick.load(Ordering::SeqCst))
     }
 }
 
@@ -30,9 +30,7 @@ impl Environment for TestEnvironment {
     }
 
     fn ticks(&self) -> Instant {
-        let now = self.tick.get();
-        self.tick.set(now + Duration::new(1));
-        now
+        Instant::new(self.tick.fetch_add(1, Ordering::SeqCst))
     }
 }
 
