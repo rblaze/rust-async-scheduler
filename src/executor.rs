@@ -26,7 +26,7 @@ pub(crate) trait Executor: core::fmt::Debug {
     fn set_task_runnable(&self, task_index: usize);
 }
 
-#[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
 enum TaskState {
     Runnable,
     Waiting(Option<Instant>),
