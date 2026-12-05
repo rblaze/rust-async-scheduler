@@ -209,11 +209,11 @@ mod tests {
 
     async fn post_and_read<T, U>(mbox1: &Mailbox<T>, value: T, mbox2: &Mailbox<U>) -> U {
         mbox1.post(value);
-        mbox2.read().await.unwrap()
+        mbox2.read().await.expect("mailbox read failed")
     }
 
     async fn read_and_post<T, U>(mbox1: &Mailbox<T>, mbox2: &Mailbox<U>, value: U) -> T {
-        let t = mbox1.read().await.unwrap();
+        let t = mbox1.read().await.expect("mailbox read failed");
         mbox2.post(value);
 
         t
@@ -240,9 +240,9 @@ mod tests {
         let mbox1 = Mailbox::<i32>::new();
 
         let (before, after) = block_on(async {
-            let before = mbox1.try_read().unwrap();
+            let before = mbox1.try_read().expect("try_read failed");
             mbox1.post(42);
-            let after = mbox1.try_read().unwrap();
+            let after = mbox1.try_read().expect("try_read failed");
 
             (before, after)
         });
