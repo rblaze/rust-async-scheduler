@@ -58,8 +58,6 @@ impl Future for Sleep {
 mod tests {
     use std::pin::pin;
 
-    use futures::task::LocalFutureObj;
-
     use crate::executor::LocalExecutor;
     use crate::test_utils::TestEnvironment;
     use crate::time::{Duration, Instant};
@@ -67,7 +65,7 @@ mod tests {
     #[test]
     fn sleep_and_wake() {
         let env = TestEnvironment::new();
-        let mut f = pin!(async {
+        let f = pin!(async {
             let mut start_tick = Instant::new(0);
 
             for _ in 0..10 {
@@ -80,9 +78,7 @@ mod tests {
             }
         });
 
-        let fo = LocalFutureObj::new(&mut f);
-
-        LocalExecutor::new(&env).run([fo]);
+        LocalExecutor::new(&env).run([f]);
     }
 
     #[test]
@@ -103,7 +99,7 @@ mod tests {
     #[test]
     fn sleep_until_deadline() {
         let env = TestEnvironment::new();
-        let mut f = pin!(async {
+        let f = pin!(async {
             let mut deadline = crate::now().await;
 
             for _ in 0..10 {
@@ -117,6 +113,6 @@ mod tests {
             assert_eq!(futures::poll!(past.as_mut()), core::task::Poll::Ready(()));
         });
 
-        LocalExecutor::new(&env).run([LocalFutureObj::new(&mut f)]);
+        LocalExecutor::new(&env).run([f]);
     }
 }

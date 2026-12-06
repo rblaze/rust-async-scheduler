@@ -1,7 +1,7 @@
+use core::future::Future;
 use std::default::Default;
 use std::sync::atomic::{AtomicI64, Ordering};
 
-use futures::Future;
 use portable_atomic::AtomicBool;
 
 use crate::executor::{Environment, LocalExecutor};
@@ -42,9 +42,8 @@ pub fn block_on<T: Default>(future: impl Future<Output = T>) -> T {
         let f = core::pin::pin!(async {
             ret = future.await;
         });
-        let fo = futures::task::LocalFutureObj::new(f);
 
-        LocalExecutor::new(&env).run([fo]);
+        LocalExecutor::new(&env).run([f]);
     }
 
     ret

@@ -1,13 +1,12 @@
 [package]
 name = "async-scheduler"
-version = "0.8.0"
+version = "0.9.0"
 edition = "2024"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [dependencies]
 critical-section = "1"
-futures = { version = "0.3", default-features = false }
 portable-atomic = { version = "1", default-features = false }
 
 [dev-dependencies]

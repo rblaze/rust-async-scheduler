@@ -137,7 +137,6 @@ mod tests {
     use core::pin::pin;
 
     use futures::join;
-    use futures::task::LocalFutureObj;
 
     use super::*;
     use crate::executor::LocalExecutor;
@@ -215,18 +214,16 @@ mod tests {
             let mbox1 = Mailbox::<i32>::new();
             let mbox2 = Mailbox::<&'static str>::new();
 
-            let mut f1 = pin!(async {
+            let f1 = pin!(async {
                 u = read_and_post(&mbox1, &mbox2, "hello").await;
             });
-            let fo1 = LocalFutureObj::new(&mut f1);
 
-            let mut f2 = pin!(async {
+            let f2 = pin!(async {
                 t = post_and_read(&mbox1, 42, &mbox2).await;
             });
-            let fo2 = LocalFutureObj::new(&mut f2);
 
             let env = TestEnvironment::new();
-            LocalExecutor::new(&env).run([fo1, fo2]);
+            LocalExecutor::new(&env).run([f1, f2]);
         }
 
         assert_eq!(t, "hello");

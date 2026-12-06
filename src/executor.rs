@@ -1,11 +1,11 @@
 use core::cell::Cell;
+use core::future::Future;
 use core::mem::ManuallyDrop;
+use core::pin::Pin;
 use core::sync::atomic::Ordering;
 use core::task::{Context, Poll, Waker};
 
 use critical_section::Mutex;
-use futures::FutureExt;
-use futures::task::LocalFutureObj;
 use portable_atomic::AtomicBool;
 
 use crate::time::Instant;
@@ -98,7 +98,7 @@ impl<'a, const N: usize> LocalExecutor<'a, N> {
     }
 
     // Run all futures to completion.
-    pub fn run(self, mut futures: [LocalFutureObj<'_, ()>; N]) {
+    pub fn run(self, mut futures: [Pin<&mut dyn Future<Output = ()>>; N]) {
         let exec_ptr: *const (dyn Executor + '_) = &self;
         let wakers: [WakerInfo<'_>; N] =
             core::array::from_fn(|index| WakerInfo::new(index, exec_ptr));
@@ -162,7 +162,7 @@ impl<'a, const N: usize> LocalExecutor<'a, N> {
     fn run_once(
         &self,
         wakers: &[WakerInfo<'_>; N],
-        futures: &mut [LocalFutureObj<'_, ()>; N],
+        futures: &mut [Pin<&mut dyn Future<Output = ()>>; N],
         finished: &mut [bool; N],
     ) -> RunResult {
         // Clear wakeup flag, it already activated this loop.
@@ -175,7 +175,7 @@ impl<'a, const N: usize> LocalExecutor<'a, N> {
                 self.run_task(
                     task_index,
                     &wakers[task_index],
-                    future,
+                    future.as_mut(),
                     &mut finished[task_index],
                 )
             })
@@ -187,7 +187,7 @@ impl<'a, const N: usize> LocalExecutor<'a, N> {
         &self,
         task_index: usize,
         waker_info: &WakerInfo<'_>,
-        future: &mut LocalFutureObj<'_, ()>,
+        future: Pin<&mut dyn Future<Output = ()>>,
         is_finished: &mut bool,
     ) -> RunResult {
         if *is_finished {
@@ -213,7 +213,7 @@ impl<'a, const N: usize> LocalExecutor<'a, N> {
                 self.deadlines[task_index].borrow(cs).set(None);
             });
 
-            if future.poll_unpin(&mut context).is_ready() {
+            if future.poll(&mut context).is_ready() {
                 *is_finished = true;
                 return RunResult::NoMoreTasks;
             }
@@ -295,7 +295,6 @@ mod tests {
     use crate::test_utils::TestEnvironment;
 
     use super::*;
-    use futures::task::LocalFutureObj;
 
     async fn add(a: i32, b: i32) -> i32 {
         a + b
@@ -310,10 +309,9 @@ mod tests {
         let mut v = 0;
         {
             let env = TestEnvironment::new();
-            let mut f = pin!(side_effect_add(1, 2, &mut v));
-            let fo = LocalFutureObj::new(&mut f);
+            let f = pin!(side_effect_add(1, 2, &mut v));
 
-            LocalExecutor::new(&env).run([fo]);
+            LocalExecutor::new(&env).run([f]);
         }
         // Check that task was actually run
         assert_eq!(v, 3);
@@ -326,11 +324,11 @@ mod tests {
         let mut second_task_done = false;
 
         {
-            let mut f1 = pin!(core::future::poll_fn(|cx| {
+            let f1 = pin!(core::future::poll_fn(|cx| {
                 saved_waker.set(Some(cx.waker().clone()));
                 Poll::Ready(())
             }));
-            let mut f2 = pin!(async {
+            let f2 = pin!(async {
                 crate::yield_once().await;
                 if let Some(waker) = saved_waker.take() {
                     waker.wake_by_ref();
@@ -339,8 +337,7 @@ mod tests {
                 second_task_done = true;
             });
 
-            LocalExecutor::new(&env)
-                .run([LocalFutureObj::new(&mut f1), LocalFutureObj::new(&mut f2)]);
+            LocalExecutor::new(&env).run([f1, f2]);
         }
 
         assert!(second_task_done);
@@ -361,12 +358,12 @@ mod tests {
             });
 
             let env = TestEnvironment::new();
-            let mut f = pin!(core::future::poll_fn(|cx| {
+            let f = pin!(core::future::poll_fn(|cx| {
                 tx.send(cx.waker().clone()).expect("failed to send waker");
                 Poll::Ready(())
             }));
 
-            LocalExecutor::new(&env).run([LocalFutureObj::new(&mut f)]);
+            LocalExecutor::new(&env).run([f]);
             assert!(woke.load(Ordering::SeqCst));
         });
     }
@@ -422,7 +419,7 @@ mod tests {
 
             s.spawn(move || {
                 let env_a = ThreadParkEnv::for_current_thread();
-                let mut f_a = pin!(async {
+                let f_a = pin!(async {
                     for i in 0..50_u32 {
                         mbox_ab_ref.post(i);
                         let reply = mbox_ba_ref.read().await.expect("executor A read failed");
@@ -430,12 +427,12 @@ mod tests {
                     }
                 });
 
-                LocalExecutor::new(&env_a).run([LocalFutureObj::new(&mut f_a)]);
+                LocalExecutor::new(&env_a).run([f_a]);
             });
 
             s.spawn(move || {
                 let env_b = ThreadParkEnv::for_current_thread();
-                let mut f_b = pin!(async {
+                let f_b = pin!(async {
                     for i in 0..50_u32 {
                         let msg = mbox_ab_ref.read().await.expect("executor B read failed");
                         assert_eq!(msg, i);
@@ -443,7 +440,7 @@ mod tests {
                     }
                 });
 
-                LocalExecutor::new(&env_b).run([LocalFutureObj::new(&mut f_b)]);
+                LocalExecutor::new(&env_b).run([f_b]);
             });
         });
     }
