@@ -1,3 +1,5 @@
+//! Single-threaded cooperative task executor and hardware environment trait.
+
 use core::cell::Cell;
 use core::future::Future;
 use core::mem::ManuallyDrop;
@@ -76,6 +78,41 @@ struct WakerCount {
     shutting_down: bool,
 }
 
+/// Fixed-capacity, zero-allocation executor that drives `N` local futures to completion.
+///
+/// # Examples
+///
+/// ```
+/// use core::pin::pin;
+/// use core::sync::atomic::Ordering;
+/// use async_scheduler::executor::{Environment, LocalExecutor};
+/// use async_scheduler::time::Instant;
+/// use portable_atomic::AtomicBool;
+///
+/// #[derive(Debug)]
+/// struct DummyEnv;
+///
+/// impl Environment for DummyEnv {
+///     fn wait_for_event_with_deadline(&self, event: &AtomicBool, _tick: Option<Instant>) {
+///         let _ = event.load(Ordering::Acquire);
+///     }
+///
+///     fn ticks(&self) -> Instant {
+///         Instant::new(0)
+///     }
+/// }
+///
+/// let env = DummyEnv;
+/// let mut out = 0;
+/// {
+///     let task = pin!(async {
+///         async_scheduler::yield_once().await;
+///         out = 42;
+///     });
+///     LocalExecutor::new(&env).run([task]);
+/// }
+/// assert_eq!(out, 42);
+/// ```
 #[derive(Debug)]
 pub struct LocalExecutor<'a, const N: usize> {
     env: &'a dyn Environment,
@@ -86,6 +123,7 @@ pub struct LocalExecutor<'a, const N: usize> {
 }
 
 impl<'a, const N: usize> LocalExecutor<'a, N> {
+    /// Creates a new executor backed by `env`.
     pub fn new(env: &'a dyn Environment) -> Self {
         Self {
             env,
@@ -99,7 +137,8 @@ impl<'a, const N: usize> LocalExecutor<'a, N> {
         }
     }
 
-    // Run all futures to completion.
+    /// Runs all `futures` to completion, sleeping via [`Environment::wait_for_event_with_deadline`]
+    /// whenever no task is immediately runnable.
     pub fn run(self, mut futures: [Pin<&mut dyn Future<Output = ()>>; N]) {
         let exec_ptr: *const (dyn Executor + '_) = &self;
         let wakers: [WakerInfo<'_>; N] =

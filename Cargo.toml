@@ -2,6 +2,12 @@
 name = "async-scheduler"
 version = "0.9.0"
 edition = "2024"
+description = "Zero-allocation no_std cooperative async coroutine scheduler for embedded systems"
+repository = "https://github.com/rblaze/rust-async-scheduler"
+readme = "README.md"
+keywords = ["async", "embedded", "no-std", "scheduler", "coroutine"]
+categories = ["asynchronous", "embedded", "no-std", "no-std::no-alloc"]
+license = "MIT"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 

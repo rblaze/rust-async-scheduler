@@ -1,4 +1,25 @@
+//! Zero-allocation, `no_std` cooperative coroutine scheduler for embedded systems.
+//!
+//! `async-scheduler` runs a fixed set of stack-pinned futures on a [`executor::LocalExecutor`],
+//! delegating timekeeping and low-power idle waiting to a user-provided [`executor::Environment`].
+//!
+//! # Execution Model & Constraints
+//!
+//! - Tasks are bound to their home [`executor::LocalExecutor`] when [`executor::LocalExecutor::run`]
+//!   is called and never migrate between executors.
+//! - Multiple executors (across cores, threads, or interrupt priorities) as well as hardware
+//!   interrupt handlers can communicate and wake tasks via [`sync`] primitives such as
+//!   [`sync::mailbox::Mailbox`].
+//! - Task-bound futures ([`sleep`], [`sleep_until`], [`now`]) inspect the executor's `Waker`
+//!   directly; polling them from third-party executors or combinators that wrap `cx.waker()` will
+//!   panic.
+//! - Timer deadlines are stored per-task on the executor and cleared before each poll, so any
+//!   custom `Future` polling [`Sleep`] must re-poll pending [`Sleep`] children whenever the parent
+//!   task is polled (standard `async`/`await`, `futures::join!`, and `futures::select!` satisfy
+//!   this automatically).
+
 #![cfg_attr(not(test), no_std)]
+#![warn(missing_docs)]
 #![deny(clippy::unwrap_used)]
 #![deny(clippy::unwrap_in_result)]
 
@@ -14,30 +35,42 @@ pub use sleep::Sleep;
 pub use time::CurrentTime;
 pub use yield_once::Yield;
 
-// Implementation constraints:
-// * tasks are bound to their home executor when `run` is called and can't migrate to other executors
-// * multiple executors (across cores, threads, or interrupt priorities) can communicate via `sync` primitives
-// * task-bound futures (`sleep`, `sleep_until`, `now`) must not be polled from third-party executors (such as tokio)
-// * number of tasks per executor is small and scanning the entire list on each iteration is okay
-
-/// Reschedules current task for the next executor run.
+/// Yields execution of the current task until the next executor pass.
 pub const fn yield_once() -> Yield {
     Yield::new()
 }
 
-/// Returns awaitable that pauses execution for `duration`.
+/// Pauses execution of the current task for `duration`.
+///
+/// The deadline is computed on first poll using saturating tick addition. Durations less than or
+/// equal to [`time::Duration::ZERO`] resolve immediately.
+///
+/// # Panics
+///
+/// Panics when polled outside [`executor::LocalExecutor`] or through a combinator that wraps
+/// `cx.waker()`.
 pub const fn sleep(duration: time::Duration) -> Sleep {
     Sleep::after(duration)
 }
 
-/// Returns awaitable that pauses execution until `deadline` is reached.
+/// Pauses execution of the current task until `deadline` is reached.
 ///
-/// Resolves immediately if `deadline` is already in the past.
+/// Resolves immediately if `deadline` has already passed.
+///
+/// # Panics
+///
+/// Panics when polled outside [`executor::LocalExecutor`] or through a combinator that wraps
+/// `cx.waker()`.
 pub const fn sleep_until(deadline: time::Instant) -> Sleep {
     Sleep::until(deadline)
 }
 
-/// Returns current time as provided by environment.
+/// Returns the current [`time::Instant`] provided by the executor's [`executor::Environment`].
+///
+/// # Panics
+///
+/// Panics when polled outside [`executor::LocalExecutor`] or through a combinator that wraps
+/// `cx.waker()`.
 pub const fn now() -> CurrentTime {
     CurrentTime::new()
 }

@@ -1,17 +1,23 @@
+//! Tick-based monotonic [`Instant`] and signed [`Duration`] types.
+
 use core::task::{Context, Poll};
 
-/// Point in time.
+/// Monotonic point in time measured in [`Environment`](crate::executor::Environment) ticks.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Instant(i64);
 
 impl Instant {
+    /// Smallest representable [`Instant`].
     pub const MIN: Self = Instant(i64::MIN);
+    /// Largest representable [`Instant`].
     pub const MAX: Self = Instant(i64::MAX);
 
+    /// Creates an [`Instant`] from a raw tick count.
     pub const fn new(ticks: i64) -> Self {
         Self(ticks)
     }
 
+    /// Returns the raw tick count for this [`Instant`].
     pub const fn ticks(&self) -> i64 {
         self.0
     }
@@ -63,19 +69,24 @@ impl core::fmt::Display for Instant {
     }
 }
 
-/// Length of time interval between two Instants.
+/// Signed length of a time interval measured in ticks.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Duration(i64);
 
 impl Duration {
+    /// Zero-length [`Duration`] (`0` ticks).
     pub const ZERO: Self = Duration(0);
+    /// Smallest (most negative) representable [`Duration`].
     pub const MIN: Self = Duration(i64::MIN);
+    /// Largest representable [`Duration`].
     pub const MAX: Self = Duration(i64::MAX);
 
+    /// Creates a [`Duration`] from a signed tick count.
     pub const fn new(ticks: i64) -> Self {
         Self(ticks)
     }
 
+    /// Returns the signed tick count for this [`Duration`].
     pub const fn ticks(&self) -> i64 {
         self.0
     }
