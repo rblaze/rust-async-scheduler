@@ -1,4 +1,9 @@
 //! Tick-based monotonic [`Instant`] and signed [`Duration`] types.
+//!
+//! Standard arithmetic operators (`+`, `-`, `*`, unary `-`) follow Rust's built-in `i64` overflow
+//! semantics (panicking when `overflow-checks` are enabled and wrapping otherwise), while `/ 0`
+//! and `MIN / -1` always panic. Use the `checked_*` or `saturating_*` methods when explicit
+//! overflow handling is needed.
 
 use core::task::{Context, Poll};
 
@@ -18,11 +23,13 @@ impl Instant {
     }
 
     /// Returns the raw tick count for this [`Instant`].
+    #[must_use]
     pub const fn ticks(&self) -> i64 {
         self.0
     }
 
     /// Adds a [`Duration`], returning `None` if overflow occurred.
+    #[must_use]
     pub const fn checked_add(self, rhs: Duration) -> Option<Self> {
         match self.0.checked_add(rhs.0) {
             Some(ticks) => Some(Self(ticks)),
@@ -31,6 +38,7 @@ impl Instant {
     }
 
     /// Subtracts a [`Duration`], returning `None` if overflow occurred.
+    #[must_use]
     pub const fn checked_sub(self, rhs: Duration) -> Option<Self> {
         match self.0.checked_sub(rhs.0) {
             Some(ticks) => Some(Self(ticks)),
@@ -40,6 +48,7 @@ impl Instant {
 
     /// Returns the [`Duration`] elapsed since `earlier` (which may be negative if `earlier` is
     /// later than `self`), or `None` if overflow occurred.
+    #[must_use]
     pub const fn checked_duration_since(self, earlier: Self) -> Option<Duration> {
         match self.0.checked_sub(earlier.0) {
             Some(ticks) => Some(Duration(ticks)),
@@ -48,16 +57,19 @@ impl Instant {
     }
 
     /// Saturating `Instant + Duration`. Clamps at [`Instant::MIN`] or [`Instant::MAX`].
+    #[must_use]
     pub const fn saturating_add(self, rhs: Duration) -> Self {
         Self(self.0.saturating_add(rhs.0))
     }
 
     /// Saturating `Instant - Duration`. Clamps at [`Instant::MIN`] or [`Instant::MAX`].
+    #[must_use]
     pub const fn saturating_sub(self, rhs: Duration) -> Self {
         Self(self.0.saturating_sub(rhs.0))
     }
 
     /// Saturating `Instant - Instant`. Clamps at [`Duration::MIN`] or [`Duration::MAX`].
+    #[must_use]
     pub const fn saturating_duration_since(self, earlier: Self) -> Duration {
         Duration(self.0.saturating_sub(earlier.0))
     }
@@ -87,11 +99,37 @@ impl Duration {
     }
 
     /// Returns the signed tick count for this [`Duration`].
+    #[must_use]
     pub const fn ticks(&self) -> i64 {
         self.0
     }
 
+    /// Returns the absolute value of this [`Duration`], following `i64::abs` overflow rules.
+    #[must_use]
+    pub const fn abs(self) -> Self {
+        Self(self.0.abs())
+    }
+
+    /// Checked absolute value, returning `None` if `self == Duration::MIN`.
+    #[must_use]
+    pub const fn checked_abs(self) -> Option<Self> {
+        match self.0.checked_abs() {
+            Some(ticks) => Some(Self(ticks)),
+            None => None,
+        }
+    }
+
+    /// Checked negation, returning `None` if `self == Duration::MIN`.
+    #[must_use]
+    pub const fn checked_neg(self) -> Option<Self> {
+        match self.0.checked_neg() {
+            Some(ticks) => Some(Self(ticks)),
+            None => None,
+        }
+    }
+
     /// Checked `Duration + Duration`, returning `None` if overflow occurred.
+    #[must_use]
     pub const fn checked_add(self, rhs: Self) -> Option<Self> {
         match self.0.checked_add(rhs.0) {
             Some(ticks) => Some(Self(ticks)),
@@ -100,6 +138,7 @@ impl Duration {
     }
 
     /// Checked `Duration - Duration`, returning `None` if overflow occurred.
+    #[must_use]
     pub const fn checked_sub(self, rhs: Self) -> Option<Self> {
         match self.0.checked_sub(rhs.0) {
             Some(ticks) => Some(Self(ticks)),
@@ -108,6 +147,7 @@ impl Duration {
     }
 
     /// Checked `Duration * i64`, returning `None` if overflow occurred.
+    #[must_use]
     pub const fn checked_mul(self, rhs: i64) -> Option<Self> {
         match self.0.checked_mul(rhs) {
             Some(ticks) => Some(Self(ticks)),
@@ -116,6 +156,7 @@ impl Duration {
     }
 
     /// Checked `Duration / i64`, returning `None` if `rhs == 0` or `Duration::MIN / -1` overflows.
+    #[must_use]
     pub const fn checked_div(self, rhs: i64) -> Option<Self> {
         match self.0.checked_div(rhs) {
             Some(ticks) => Some(Self(ticks)),
@@ -123,17 +164,32 @@ impl Duration {
         }
     }
 
+    /// Saturating absolute value. Clamps [`Duration::MIN`] to [`Duration::MAX`].
+    #[must_use]
+    pub const fn saturating_abs(self) -> Self {
+        Self(self.0.saturating_abs())
+    }
+
+    /// Saturating negation. Clamps [`Duration::MIN`] to [`Duration::MAX`].
+    #[must_use]
+    pub const fn saturating_neg(self) -> Self {
+        Self(self.0.saturating_neg())
+    }
+
     /// Saturating `Duration + Duration`. Clamps at [`Duration::MIN`] or [`Duration::MAX`].
+    #[must_use]
     pub const fn saturating_add(self, rhs: Self) -> Self {
         Self(self.0.saturating_add(rhs.0))
     }
 
     /// Saturating `Duration - Duration`. Clamps at [`Duration::MIN`] or [`Duration::MAX`].
+    #[must_use]
     pub const fn saturating_sub(self, rhs: Self) -> Self {
         Self(self.0.saturating_sub(rhs.0))
     }
 
     /// Saturating `Duration * i64`. Clamps at [`Duration::MIN`] or [`Duration::MAX`].
+    #[must_use]
     pub const fn saturating_mul(self, rhs: i64) -> Self {
         Self(self.0.saturating_mul(rhs))
     }
@@ -157,11 +213,23 @@ impl core::ops::Add<Duration> for Instant {
     }
 }
 
+impl core::ops::AddAssign<Duration> for Instant {
+    fn add_assign(&mut self, rhs: Duration) {
+        *self = *self + rhs;
+    }
+}
+
 impl core::ops::Sub<Duration> for Instant {
     type Output = Self;
 
     fn sub(self, rhs: Duration) -> Self::Output {
         Self(self.0 - rhs.0)
+    }
+}
+
+impl core::ops::SubAssign<Duration> for Instant {
+    fn sub_assign(&mut self, rhs: Duration) {
+        *self = *self - rhs;
     }
 }
 
@@ -181,11 +249,23 @@ impl core::ops::Add for Duration {
     }
 }
 
+impl core::ops::AddAssign for Duration {
+    fn add_assign(&mut self, rhs: Self) {
+        *self = *self + rhs;
+    }
+}
+
 impl core::ops::Sub for Duration {
     type Output = Self;
 
     fn sub(self, rhs: Self) -> Self::Output {
         Self(self.0 - rhs.0)
+    }
+}
+
+impl core::ops::SubAssign for Duration {
+    fn sub_assign(&mut self, rhs: Self) {
+        *self = *self - rhs;
     }
 }
 
@@ -197,11 +277,31 @@ impl core::ops::Mul<i64> for Duration {
     }
 }
 
+impl core::ops::MulAssign<i64> for Duration {
+    fn mul_assign(&mut self, rhs: i64) {
+        *self = *self * rhs;
+    }
+}
+
 impl core::ops::Div<i64> for Duration {
     type Output = Self;
 
     fn div(self, rhs: i64) -> Self::Output {
         Self(self.0 / rhs)
+    }
+}
+
+impl core::ops::DivAssign<i64> for Duration {
+    fn div_assign(&mut self, rhs: i64) {
+        *self = *self / rhs;
+    }
+}
+
+impl core::ops::Neg for Duration {
+    type Output = Self;
+
+    fn neg(self) -> Self::Output {
+        Self(-self.0)
     }
 }
 
@@ -314,6 +414,31 @@ mod tests {
             Duration::MIN
         );
         assert_eq!(Duration::MAX.saturating_mul(2), Duration::MAX);
+        assert_eq!(Duration::new(-7).abs(), Duration::new(7));
+        assert_eq!(Duration::MIN.checked_abs(), None);
+        assert_eq!(Duration::MIN.checked_neg(), None);
+        assert_eq!(Duration::MIN.saturating_abs(), Duration::MAX);
+        assert_eq!(Duration::MIN.saturating_neg(), Duration::MAX);
+    }
+
+    #[test]
+    fn test_assign_and_neg_ops() {
+        let mut instant = Instant::new(10);
+        instant += Duration::new(5);
+        assert_eq!(instant, Instant::new(15));
+        instant -= Duration::new(3);
+        assert_eq!(instant, Instant::new(12));
+
+        let mut d = Duration::new(6);
+        d += Duration::new(4);
+        assert_eq!(d, Duration::new(10));
+        d -= Duration::new(2);
+        assert_eq!(d, Duration::new(8));
+        d *= 3;
+        assert_eq!(d, Duration::new(24));
+        d /= 4;
+        assert_eq!(d, Duration::new(6));
+        assert_eq!(-d, Duration::new(-6));
     }
 
     #[test]

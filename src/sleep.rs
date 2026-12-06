@@ -106,7 +106,7 @@ mod tests {
             assert_eq!(crate::now().await, deadline);
 
             for _ in 0..10 {
-                deadline = deadline + Duration::new(10);
+                deadline += Duration::new(10);
                 crate::sleep_until(deadline).await;
                 assert_eq!(env.current_tick(), deadline);
             }
