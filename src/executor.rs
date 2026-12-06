@@ -4,11 +4,10 @@ use core::cell::Cell;
 use core::future::Future;
 use core::mem::ManuallyDrop;
 use core::pin::Pin;
-use core::sync::atomic::Ordering;
+use core::sync::atomic::{AtomicBool, Ordering};
 use core::task::{Context, Poll, Waker};
 
 use critical_section::Mutex;
-use portable_atomic::AtomicBool;
 
 use crate::time::{Duration, Instant};
 use crate::waker::WakerInfo;
@@ -118,10 +117,9 @@ impl Drop for UnwindGuard<'_> {
 ///
 /// ```
 /// use core::pin::pin;
-/// use core::sync::atomic::Ordering;
+/// use core::sync::atomic::{AtomicBool, Ordering};
 /// use async_scheduler::executor::{Environment, LocalExecutor};
 /// use async_scheduler::time::Instant;
-/// use portable_atomic::AtomicBool;
 ///
 /// #[derive(Debug)]
 /// struct DummyEnv;

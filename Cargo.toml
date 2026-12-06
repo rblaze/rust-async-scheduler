@@ -13,7 +13,6 @@ license = "MIT"
 
 [dependencies]
 critical-section = "1"
-portable-atomic = { version = "1", default-features = false }
 
 [dev-dependencies]
 critical-section = { version = "1", features = ["std"] }

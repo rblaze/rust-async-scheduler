@@ -15,11 +15,10 @@ Zero-allocation, `no_std` cooperative async coroutine scheduler designed for res
 
 ```rust
 use core::pin::pin;
-use core::sync::atomic::Ordering;
+use core::sync::atomic::{AtomicBool, Ordering};
 use async_scheduler::executor::{Environment, LocalExecutor};
 use async_scheduler::sync::mailbox::Mailbox;
 use async_scheduler::time::{Duration, Instant};
-use portable_atomic::AtomicBool;
 
 static SENSOR_DATA: Mailbox<u16> = Mailbox::new();
 

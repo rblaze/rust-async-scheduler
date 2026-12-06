@@ -1,8 +1,7 @@
 use core::future::Future;
+use core::sync::atomic::AtomicBool;
 use std::default::Default;
 use std::sync::atomic::{AtomicI64, Ordering};
-
-use portable_atomic::AtomicBool;
 
 use crate::executor::{Environment, LocalExecutor};
 use crate::time::Instant;
