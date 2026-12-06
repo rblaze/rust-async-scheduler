@@ -8,6 +8,7 @@ use core::task::{Context, Poll};
 use critical_section::Mutex;
 
 pub use crate::mailbox::Error;
+use crate::mailbox::ReadState;
 
 /// A thread- and interrupt-safe (`Sync` where `T: Send`), single-value asynchronous mailbox.
 ///
@@ -79,14 +80,13 @@ impl<T> Mailbox<T> {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::AlreadyWaiting`] if another reader is already waiting on this mailbox.
-    pub async fn read(&self) -> Result<T, Error> {
-        let fut = MailboxFuture {
+    /// The returned future resolves to [`Error::AlreadyWaiting`] if another reader is already
+    /// waiting on this mailbox.
+    pub const fn read(&self) -> ReadFuture<'_, T> {
+        ReadFuture {
             mailbox: self,
-            acquired: false,
-        };
-
-        fut.await
+            state: ReadState::Initial,
+        }
     }
 
     /// Attempts to take a value from the mailbox without waiting.
@@ -101,30 +101,37 @@ impl<T> Mailbox<T> {
     }
 }
 
-struct MailboxFuture<'a, T> {
+/// Future returned by [`Mailbox::read`].
+#[must_use = "futures do nothing unless polled"]
+pub struct ReadFuture<'a, T> {
     mailbox: &'a Mailbox<T>,
-    acquired: bool,
+    state: ReadState,
 }
 
-impl<T> Future for MailboxFuture<'_, T> {
+impl<T> Debug for ReadFuture<'_, T> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("sync::ReadFuture")
+            .field("state", &self.state)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<T> Future for ReadFuture<'_, T> {
     type Output = Result<T, Error>;
 
     fn poll(mut self: core::pin::Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = &mut *self;
         let (poll, prev_waker) = critical_section::with(|cs| {
-            this.mailbox
-                .inner
-                .borrow(cs)
-                .poll_read(&mut this.acquired, cx)
+            this.mailbox.inner.borrow(cs).poll_read(&mut this.state, cx)
         });
         drop(prev_waker);
         poll
     }
 }
 
-impl<T> Drop for MailboxFuture<'_, T> {
+impl<T> Drop for ReadFuture<'_, T> {
     fn drop(&mut self) {
-        if self.acquired {
+        if self.state == ReadState::Waiting {
             let prev_waker =
                 critical_section::with(|cs| self.mailbox.inner.borrow(cs).cancel_read());
             drop(prev_waker);

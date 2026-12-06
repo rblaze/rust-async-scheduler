@@ -75,6 +75,13 @@ impl<T: Copy> Mailbox<T> {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReadState {
+    Initial,
+    Waiting,
+    Done,
+}
+
 impl<T> Mailbox<T> {
     /// Creates an empty mailbox.
     pub const fn new() -> Self {
@@ -91,22 +98,30 @@ impl<T> Mailbox<T> {
 
     pub(crate) fn poll_read(
         &self,
-        acquired: &mut bool,
+        state: &mut ReadState,
         cx: &mut Context<'_>,
     ) -> (Poll<Result<T, Error>>, Option<Waker>) {
-        if !*acquired {
-            if self.has_reader.get() {
-                return (Poll::Ready(Err(Error::AlreadyWaiting)), None);
+        match *state {
+            ReadState::Initial => {
+                if self.has_reader.get() {
+                    *state = ReadState::Done;
+                    return (Poll::Ready(Err(Error::AlreadyWaiting)), None);
+                }
+                if let Some(value) = self.value.take() {
+                    *state = ReadState::Done;
+                    return (Poll::Ready(Ok(value)), None);
+                }
+                self.has_reader.set(true);
+                *state = ReadState::Waiting;
             }
-            if let Some(value) = self.value.take() {
-                return (Poll::Ready(Ok(value)), None);
+            ReadState::Waiting => {
+                if let Some(value) = self.value.take() {
+                    self.has_reader.set(false);
+                    *state = ReadState::Done;
+                    return (Poll::Ready(Ok(value)), self.waker.take());
+                }
             }
-            self.has_reader.set(true);
-            *acquired = true;
-        } else if let Some(value) = self.value.take() {
-            self.has_reader.set(false);
-            *acquired = false;
-            return (Poll::Ready(Ok(value)), self.waker.take());
+            ReadState::Done => panic!("ReadFuture polled after completion"),
         }
 
         let prev_waker = match self.waker.take() {
@@ -147,14 +162,13 @@ impl<T> Mailbox<T> {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::AlreadyWaiting`] if another reader is already waiting on this mailbox.
-    pub async fn read(&self) -> Result<T, Error> {
-        let fut = MailboxFuture {
+    /// The returned future resolves to [`Error::AlreadyWaiting`] if another reader is already
+    /// waiting on this mailbox.
+    pub const fn read(&self) -> ReadFuture<'_, T> {
+        ReadFuture {
             mailbox: self,
-            acquired: false,
-        };
-
-        fut.await
+            state: ReadState::Initial,
+        }
     }
 
     /// Attempts to take a value from the mailbox without waiting.
@@ -173,24 +187,34 @@ impl<T> Mailbox<T> {
     }
 }
 
-struct MailboxFuture<'a, T> {
+/// Future returned by [`Mailbox::read`].
+#[must_use = "futures do nothing unless polled"]
+pub struct ReadFuture<'a, T> {
     mailbox: &'a Mailbox<T>,
-    acquired: bool,
+    state: ReadState,
 }
 
-impl<T> Future for MailboxFuture<'_, T> {
+impl<T> Debug for ReadFuture<'_, T> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("ReadFuture")
+            .field("state", &self.state)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<T> Future for ReadFuture<'_, T> {
     type Output = Result<T, Error>;
 
     fn poll(mut self: core::pin::Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = &mut *self;
-        let (poll, _prev_waker) = this.mailbox.poll_read(&mut this.acquired, cx);
+        let (poll, _prev_waker) = this.mailbox.poll_read(&mut this.state, cx);
         poll
     }
 }
 
-impl<T> Drop for MailboxFuture<'_, T> {
+impl<T> Drop for ReadFuture<'_, T> {
     fn drop(&mut self) {
-        if self.acquired {
+        if self.state == ReadState::Waiting {
             let _prev_waker = self.mailbox.cancel_read();
         }
     }
