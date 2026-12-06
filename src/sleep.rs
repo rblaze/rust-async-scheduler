@@ -73,7 +73,7 @@ mod tests {
 
                 let now = env.current_tick();
                 println!("sleep enter {}, exit {}", start_tick, now);
-                assert!(now - start_tick >= Duration::new(10));
+                assert_eq!(now - start_tick, Duration::new(10));
                 start_tick = now;
             }
         });
@@ -101,11 +101,12 @@ mod tests {
         let env = TestEnvironment::new();
         let f = pin!(async {
             let mut deadline = crate::now().await;
+            assert_eq!(crate::now().await, deadline);
 
             for _ in 0..10 {
                 deadline = deadline + Duration::new(10);
                 crate::sleep_until(deadline).await;
-                assert!(env.current_tick() >= deadline);
+                assert_eq!(env.current_tick(), deadline);
             }
 
             // A deadline in the past resolves immediately on first poll.
@@ -114,5 +115,27 @@ mod tests {
         });
 
         LocalExecutor::new(&env).run([f]);
+    }
+
+    #[test]
+    fn multi_task_deadlines_wake_in_order() {
+        let env = TestEnvironment::new();
+        let mut wake_ticks = [Instant::MIN; 2];
+        let [t0, t1] = &mut wake_ticks;
+
+        {
+            let f0 = pin!(async {
+                crate::sleep(Duration::new(15)).await;
+                *t0 = crate::now().await;
+            });
+            let f1 = pin!(async {
+                crate::sleep(Duration::new(5)).await;
+                *t1 = crate::now().await;
+            });
+
+            LocalExecutor::new(&env).run([f0, f1]);
+        }
+
+        assert_eq!(wake_ticks, [Instant::new(15), Instant::new(5)]);
     }
 }

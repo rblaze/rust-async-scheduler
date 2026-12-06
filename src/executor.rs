@@ -368,43 +368,6 @@ mod tests {
         });
     }
 
-    #[derive(Debug)]
-    struct ThreadParkEnv {
-        thread: std::thread::Thread,
-    }
-
-    impl ThreadParkEnv {
-        fn for_current_thread() -> Self {
-            Self {
-                thread: std::thread::current(),
-            }
-        }
-    }
-
-    impl Environment for ThreadParkEnv {
-        fn wait_for_event_with_deadline(&self, event: &AtomicBool, tick: Option<Instant>) {
-            let start = std::time::Instant::now();
-            while !event.load(Ordering::SeqCst) {
-                if tick.is_some_and(|deadline| self.ticks() >= deadline) {
-                    return;
-                }
-                std::thread::park_timeout(std::time::Duration::from_secs(2));
-                assert!(
-                    start.elapsed() < std::time::Duration::from_secs(2),
-                    "timed out waiting for cross-executor notify()"
-                );
-            }
-        }
-
-        fn notify(&self) {
-            self.thread.unpark();
-        }
-
-        fn ticks(&self) -> Instant {
-            Instant::new(0)
-        }
-    }
-
     #[test]
     fn multi_executor_mailbox_ping_pong() {
         fn assert_send_sync<T: Send + Sync>() {}
@@ -418,7 +381,7 @@ mod tests {
             let mbox_ba_ref = &mbox_ba;
 
             s.spawn(move || {
-                let env_a = ThreadParkEnv::for_current_thread();
+                let env_a = TestEnvironment::new();
                 let f_a = pin!(async {
                     for i in 0..50_u32 {
                         mbox_ab_ref.post(i);
@@ -431,7 +394,7 @@ mod tests {
             });
 
             s.spawn(move || {
-                let env_b = ThreadParkEnv::for_current_thread();
+                let env_b = TestEnvironment::new();
                 let f_b = pin!(async {
                     for i in 0..50_u32 {
                         let msg = mbox_ab_ref.read().await.expect("executor B read failed");
