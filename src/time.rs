@@ -68,6 +68,7 @@ impl core::fmt::Display for Instant {
 pub struct Duration(i64);
 
 impl Duration {
+    pub const ZERO: Self = Duration(0);
     pub const MIN: Self = Duration(i64::MIN);
     pub const MAX: Self = Duration(i64::MAX);
 
@@ -142,6 +143,14 @@ impl core::ops::Add<Duration> for Instant {
 
     fn add(self, rhs: Duration) -> Self::Output {
         Self(self.0 + rhs.0)
+    }
+}
+
+impl core::ops::Sub<Duration> for Instant {
+    type Output = Self;
+
+    fn sub(self, rhs: Duration) -> Self::Output {
+        Self(self.0 - rhs.0)
     }
 }
 
@@ -227,6 +236,13 @@ mod tests {
         let b = Instant::new(5);
         assert_eq!(a - b, Duration::new(5));
         assert_eq!(b - a, Duration::new(-5));
+    }
+
+    #[test]
+    fn test_instant_sub_duration() {
+        let a = Instant::new(10);
+        let b = Duration::new(4);
+        assert_eq!(a - b, Instant::new(6));
     }
 
     #[test]
