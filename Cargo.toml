@@ -2,6 +2,7 @@
 name = "async-scheduler"
 version = "0.9.0"
 edition = "2024"
+rust-version = "1.85"
 description = "Zero-allocation no_std cooperative async coroutine scheduler for embedded systems"
 repository = "https://github.com/rblaze/rust-async-scheduler"
 readme = "README.md"

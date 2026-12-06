@@ -78,5 +78,9 @@ pub const fn now() -> CurrentTime {
     CurrentTime::new()
 }
 
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;
+
 #[cfg(test)]
 mod test_utils;

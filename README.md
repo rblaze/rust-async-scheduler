@@ -5,7 +5,7 @@ Zero-allocation, `no_std` cooperative async coroutine scheduler designed for res
 ## Features
 
 - **Zero heap allocations**: Runs a fixed array of stack-pinned futures (`[Pin<&mut dyn Future<Output = ()>>; N]`).
-- **Low-power hardware integration**: Pluggable [`Environment`](src/executor.rs) trait lets firmware sleep (`WFI`/`WFE`, hardware alarms, or RTOS/OS primitives) until the next deadline or wakeup event.
+- **Low-power hardware integration**: Pluggable `executor::Environment` trait lets firmware sleep (`WFI`/`WFE`, hardware alarms, or RTOS/OS primitives) until the next deadline or wakeup event.
 - **Timers & yielding**: Built-in `sleep`, `sleep_until` (drift-free periodic tasks), `now`, and `yield_once`.
 - **Single-slot mailboxes**:
   - `mailbox::Mailbox<T>` for zero-lock task-to-task signaling on the same executor.
@@ -15,7 +15,7 @@ Zero-allocation, `no_std` cooperative async coroutine scheduler designed for res
 
 ```rust
 use core::pin::pin;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use async_scheduler::executor::{Environment, LocalExecutor};
 use async_scheduler::sync::mailbox::Mailbox;
 use async_scheduler::time::{Duration, Instant};
@@ -23,33 +23,39 @@ use async_scheduler::time::{Duration, Instant};
 static SENSOR_DATA: Mailbox<u16> = Mailbox::new();
 
 #[derive(Debug)]
-struct HwEnv;
+struct SimEnv {
+    ticks: AtomicU32,
+}
 
-impl Environment for HwEnv {
+impl Environment for SimEnv {
     fn wait_for_event_with_deadline(&self, event: &AtomicBool, tick: Option<Instant>) {
-        // Check `event.load(Ordering::Acquire)` inside a critical section and sleep
-        // until an interrupt or `tick` wakes the core.
-        let _ = (event.load(Ordering::Acquire), tick);
+        // On bare-metal Cortex-M, check `event.load(Ordering::Acquire)` inside
+        // `critical_section::with`, program the hardware timer for `tick`, and call `wfi()`.
+        if !event.load(Ordering::Acquire)
+            && let Some(deadline) = tick
+        {
+            self.ticks.store(deadline.ticks() as u32, Ordering::Relaxed);
+        }
     }
 
     fn ticks(&self) -> Instant {
-        Instant::new(0)
+        Instant::new(i64::from(self.ticks.load(Ordering::Relaxed)))
     }
 }
 
-fn run_firmware(env: &HwEnv) {
-    let producer = pin!(async {
-        async_scheduler::sleep(Duration::new(10)).await;
-        SENSOR_DATA.post(42);
-    });
+let env = SimEnv {
+    ticks: AtomicU32::new(0),
+};
+let producer = pin!(async {
+    async_scheduler::sleep(Duration::new(10)).await;
+    SENSOR_DATA.post(42);
+});
+let consumer = pin!(async {
+    let reading = SENSOR_DATA.read().await.expect("single reader");
+    assert_eq!(reading, 42);
+});
 
-    let consumer = pin!(async {
-        let reading = SENSOR_DATA.read().await.expect("single reader");
-        assert_eq!(reading, 42);
-    });
-
-    LocalExecutor::new(env).run([producer, consumer]);
-}
+LocalExecutor::new(&env).run([producer, consumer]);
 ```
 
 ## Design Constraints

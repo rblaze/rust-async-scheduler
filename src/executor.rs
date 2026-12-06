@@ -25,6 +25,25 @@ pub trait Environment: Sync + core::fmt::Debug {
     /// `event` is already `true` or if `tick` is `Some(deadline)` with `self.ticks() >= deadline`.
     ///
     /// Spurious early returns are permitted at the cost of an extra poll pass.
+    ///
+    /// # Cortex-M Example (`WFI`)
+    ///
+    /// On single-core ARM Cortex-M, mask interrupts via [`critical_section::with`] before checking
+    /// `event` so an ISR wakeup arriving right before `WFI` cannot be missed (a pending interrupt
+    /// wakes `WFI` even while `PRIMASK` is set, and runs immediately once the critical section
+    /// exits):
+    ///
+    /// ```rust,ignore
+    /// fn wait_for_event_with_deadline(&self, event: &AtomicBool, tick: Option<Instant>) {
+    ///     critical_section::with(|cs| {
+    ///         if !event.load(Ordering::Acquire) {
+    ///             if self.program_alarm(cs, tick).is_pending() {
+    ///                 cortex_m::asm::wfi();
+    ///             }
+    ///         }
+    ///     });
+    /// }
+    /// ```
     fn wait_for_event_with_deadline(&self, event: &AtomicBool, tick: Option<Instant>);
 
     /// Wakes the execution context currently blocked in
@@ -48,6 +67,11 @@ pub trait Environment: Sync + core::fmt::Debug {
     fn notify(&self) {}
 
     /// Gets current monotonic tick count.
+    ///
+    /// Returned values **must be monotonically non-decreasing**. When backed by a 16-bit or 32-bit
+    /// hardware counter that wraps, extend it to 64 bits by tracking rollover cycles (for example,
+    /// in a `critical_section::Mutex<Cell<u32>>` incremented by the timer's overflow interrupt and
+    /// read consistently alongside the counter register).
     ///
     /// Queried by [`crate::now`], when arming or checking [`crate::sleep`] /
     /// [`crate::sleep_until`], and once per sleeping task on each poll pass; the scheduler itself
