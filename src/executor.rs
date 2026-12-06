@@ -45,7 +45,7 @@ pub trait Environment: Sync + core::fmt::Debug {
     fn ticks(&self) -> Instant;
 }
 
-pub(crate) trait Executor: core::fmt::Debug {
+pub(crate) trait Executor: Sync + core::fmt::Debug {
     /// Returns current time
     fn current_time(&self) -> Instant;
     /// Run task at specified time
@@ -114,17 +114,17 @@ struct WakerCount {
 /// assert_eq!(out, 42);
 /// ```
 #[derive(Debug)]
-pub struct LocalExecutor<'a, const N: usize> {
-    env: &'a dyn Environment,
+pub struct LocalExecutor<'a, const N: usize, E: Environment + ?Sized = dyn Environment> {
+    env: &'a E,
     runnable: [AtomicBool; N],
     deadlines: [Mutex<Cell<Option<Instant>>>; N],
     wakeup_event: AtomicBool,
     waker_count: Mutex<Cell<WakerCount>>,
 }
 
-impl<'a, const N: usize> LocalExecutor<'a, N> {
+impl<'a, const N: usize, E: Environment + ?Sized> LocalExecutor<'a, N, E> {
     /// Creates a new executor backed by `env`.
-    pub fn new(env: &'a dyn Environment) -> Self {
+    pub fn new(env: &'a E) -> Self {
         Self {
             env,
             runnable: [const { AtomicBool::new(true) }; N],
@@ -284,7 +284,7 @@ impl<'a, const N: usize> LocalExecutor<'a, N> {
     }
 }
 
-impl<const N: usize> Executor for LocalExecutor<'_, N> {
+impl<const N: usize, E: Environment + ?Sized> Executor for LocalExecutor<'_, N, E> {
     fn current_time(&self) -> Instant {
         self.env.ticks()
     }
@@ -373,6 +373,17 @@ mod tests {
         }
         // Check that task was actually run
         assert_eq!(v, 3);
+
+        // Also verify dynamic dispatch via `&dyn Environment`:
+        let mut v_dyn = 0;
+        {
+            let env = TestEnvironment::new();
+            let dyn_env: &dyn Environment = &env;
+            let f = pin!(side_effect_add(4, 5, &mut v_dyn));
+
+            LocalExecutor::new(dyn_env).run([f]);
+        }
+        assert_eq!(v_dyn, 9);
     }
 
     #[test]
