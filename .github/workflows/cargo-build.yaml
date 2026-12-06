@@ -38,3 +38,13 @@ jobs:
         run: cargo build
       - name: "Build (thumbv6m-none-eabi)"
         run: cargo build --target thumbv6m-none-eabi
+
+  miri:
+    name: "Run Miri"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: "Install nightly toolchain with Miri"
+        run: rustup toolchain install nightly --profile minimal -c miri
+      - name: "Run tests under Miri"
+        run: cargo +nightly miri test
