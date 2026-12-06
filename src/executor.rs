@@ -78,6 +78,29 @@ struct WakerCount {
     shutting_down: bool,
 }
 
+// Guards against stack unwinding (`panic = "unwind"` on hosted targets) popping `wakers` and
+// `LocalExecutor` while cloned `Waker`s still point to them. If `run()` unwinds with `active > 0`,
+// the failed assertion triggers a double-panic process abort (`no_std`-compatible).
+//
+// Zero-cost on embedded `panic = "abort"` targets: the compiler emits no unwind landing pads, and
+// on the normal return path `armed` is cleared to `false` before drop.
+struct UnwindGuard<'a> {
+    waker_count: &'a Mutex<Cell<WakerCount>>,
+    armed: bool,
+}
+
+impl Drop for UnwindGuard<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            let active = critical_section::with(|cs| self.waker_count.borrow(cs).get().active);
+            assert_eq!(
+                active, 0,
+                "LocalExecutor::run unwound while {active} cloned Waker(s) were still active"
+            );
+        }
+    }
+}
+
 /// Fixed-capacity, zero-allocation executor that drives `N` local futures to completion.
 ///
 /// # Examples
@@ -139,10 +162,33 @@ impl<'a, const N: usize, E: Environment + ?Sized> LocalExecutor<'a, N, E> {
 
     /// Runs all `futures` to completion, sleeping via [`Environment::wait_for_event_with_deadline`]
     /// whenever no task is immediately runnable.
+    ///
+    /// # Blocking
+    ///
+    /// After all `futures` finish, `run` waits until any cloned [`Waker`]s (for example, an
+    /// in-flight waker being woken by another thread in [`crate::sync::mailbox::Mailbox::post`])
+    /// have been woken or dropped before returning. If user code retains an undropped `Waker`
+    /// clone indefinitely past task completion (such as inside a completed future's own state, a
+    /// `static`/`Cell`, or [`core::mem::forget`]), `run` will block forever rather than returning
+    /// with dangling stack pointers.
+    ///
+    /// # Unwinding (`panic = "unwind"`)
+    ///
+    /// On hosted targets compiled with `panic = "unwind"`, if a task or [`Environment`] method
+    /// panics while no cloned `Waker`s are active, `run` unwinds normally. If any cloned `Waker`s
+    /// are still active during stack unwinding (for example, held by a sibling task's future or
+    /// another thread), `run` asserts and aborts the process (via panic-during-unwind) so no
+    /// surviving `Waker` can dereference popped stack memory. Bare-metal `panic = "abort"` targets
+    /// are unaffected and incur zero overhead.
     pub fn run(self, mut futures: [Pin<&mut dyn Future<Output = ()>>; N]) {
         let exec_ptr: *const (dyn Executor + '_) = &self;
         let wakers: [WakerInfo<'_>; N] =
             core::array::from_fn(|index| WakerInfo::new(index, exec_ptr));
+        // Declared after `wakers` so it drops first on stack unwinding.
+        let mut unwind_guard = UnwindGuard {
+            waker_count: &self.waker_count,
+            armed: true,
+        };
         let mut finished = [false; N];
 
         loop {
@@ -161,6 +207,7 @@ impl<'a, const N: usize, E: Environment + ?Sized> LocalExecutor<'a, N, E> {
         // Wait for any in-flight cloned wakers on other threads/contexts to finish
         // before `wakers` and `self` are dropped from the stack.
         self.wait_for_outstanding_wakers();
+        unwind_guard.armed = false;
     }
 
     fn wait_for_outstanding_wakers(&self) {
@@ -533,5 +580,34 @@ mod tests {
         }
 
         assert_eq!(env.ticks_calls.load(Ordering::SeqCst), 9);
+    }
+
+    #[test]
+    fn unwind_without_cloned_wakers_propagates_cleanly() {
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let env = TestEnvironment::new();
+            let f = pin!(async {
+                crate::yield_once().await;
+                panic!("boom");
+            });
+            LocalExecutor::new(&env).run([f]);
+        }));
+
+        assert!(res.is_err());
+    }
+
+    #[test]
+    #[should_panic(
+        expected = "LocalExecutor::run unwound while 1 cloned Waker(s) were still active"
+    )]
+    fn unwind_guard_panics_when_armed_with_active_wakers() {
+        let count = Mutex::new(Cell::new(WakerCount {
+            active: 1,
+            shutting_down: false,
+        }));
+        let _guard = UnwindGuard {
+            waker_count: &count,
+            armed: true,
+        };
     }
 }
