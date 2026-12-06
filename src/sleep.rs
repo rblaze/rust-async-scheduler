@@ -17,7 +17,7 @@ enum SleepState {
 /// Must be polled directly on a [`crate::executor::LocalExecutor`] without wrapping `cx.waker()`.
 /// Because deadlines are stored per-task on the executor and cleared before each poll, any custom
 /// parent `Future` must re-poll a pending `Sleep` whenever the parent task is polled.
-#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[must_use = "futures do nothing unless polled"]
 pub struct Sleep {
     state: SleepState,

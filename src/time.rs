@@ -206,7 +206,7 @@ impl core::ops::Div<i64> for Duration {
 }
 
 /// Future returned by [`crate::now`].
-#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[must_use = "futures do nothing unless polled"]
 pub struct CurrentTime {
     _priv: (),
