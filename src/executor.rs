@@ -8,7 +8,7 @@ use core::task::{Context, Poll, Waker};
 use critical_section::Mutex;
 use portable_atomic::AtomicBool;
 
-use crate::time::Instant;
+use crate::time::{Duration, Instant};
 use crate::waker::WakerInfo;
 
 /// Hardware or OS abstraction providing timekeeping and low-power waiting for a [`LocalExecutor`].
@@ -48,6 +48,8 @@ pub(crate) trait Executor: core::fmt::Debug {
     fn current_time(&self) -> Instant;
     /// Run task at specified time
     fn wakeup_task_at(&self, task_index: usize, time: Instant) -> Poll<()>;
+    /// Run task after specified duration, returning the computed deadline
+    fn wakeup_task_after(&self, task_index: usize, duration: Duration) -> (Instant, Poll<()>);
     /// Mark task as ready to run
     fn set_task_runnable(&self, task_index: usize);
     /// Increments active cloned waker count
@@ -194,16 +196,18 @@ impl<'a, const N: usize> LocalExecutor<'a, N> {
             return RunResult::NoMoreTasks;
         }
 
-        let now = self.env.ticks();
         let was_runnable = self.runnable[task_index].load(Ordering::SeqCst);
-        let deadline_reached = critical_section::with(|cs| {
-            self.deadlines[task_index]
-                .borrow(cs)
-                .get()
-                .is_some_and(|expected_tick| expected_tick <= now)
-        });
+        let should_poll = if was_runnable {
+            true
+        } else if let Some(expected_tick) =
+            critical_section::with(|cs| self.deadlines[task_index].borrow(cs).get())
+        {
+            expected_tick <= self.env.ticks()
+        } else {
+            false
+        };
 
-        if was_runnable || deadline_reached {
+        if should_poll {
             let waker = ManuallyDrop::new(unsafe { Waker::from_raw(waker_info.to_raw_waker()) });
             let mut context = Context::from_waker(&waker);
 
@@ -229,6 +233,16 @@ impl<'a, const N: usize> LocalExecutor<'a, N> {
             RunResult::WaitForEvent
         }
     }
+
+    fn register_deadline(&self, task_index: usize, time: Instant) {
+        critical_section::with(|cs| {
+            let deadline = self.deadlines[task_index].borrow(cs);
+            match deadline.get() {
+                Some(existing) if existing <= time => {}
+                _ => deadline.set(Some(time)),
+            }
+        });
+    }
 }
 
 impl<const N: usize> Executor for LocalExecutor<'_, N> {
@@ -242,16 +256,21 @@ impl<const N: usize> Executor for LocalExecutor<'_, N> {
         if self.env.ticks() >= time {
             Poll::Ready(())
         } else {
-            critical_section::with(|cs| {
-                let deadline = self.deadlines[task_index].borrow(cs);
-                match deadline.get() {
-                    Some(existing) if existing <= time => {}
-                    _ => deadline.set(Some(time)),
-                }
-            });
-
+            self.register_deadline(task_index, time);
             Poll::Pending
         }
+    }
+
+    fn wakeup_task_after(&self, task_index: usize, duration: Duration) -> (Instant, Poll<()>) {
+        debug_assert!(task_index < N);
+
+        if duration <= Duration::ZERO {
+            return (Instant::MIN, Poll::Ready(()));
+        }
+
+        let time = self.env.ticks().saturating_add(duration);
+        self.register_deadline(task_index, time);
+        (time, Poll::Pending)
     }
 
     fn set_task_runnable(&self, task_index: usize) {
@@ -406,5 +425,63 @@ mod tests {
                 LocalExecutor::new(&env_b).run([f_b]);
             });
         });
+    }
+
+    #[test]
+    fn non_timer_tasks_never_query_ticks() {
+        #[derive(Debug)]
+        struct CountingEnv {
+            inner: TestEnvironment,
+            ticks_calls: std::sync::atomic::AtomicUsize,
+        }
+
+        impl Environment for CountingEnv {
+            fn wait_for_event_with_deadline(&self, event: &AtomicBool, tick: Option<Instant>) {
+                self.inner.wait_for_event_with_deadline(event, tick);
+            }
+
+            fn notify(&self) {
+                self.inner.notify();
+            }
+
+            fn ticks(&self) -> Instant {
+                self.ticks_calls.fetch_add(1, Ordering::SeqCst);
+                self.inner.ticks()
+            }
+        }
+
+        let env = CountingEnv {
+            inner: TestEnvironment::new(),
+            ticks_calls: std::sync::atomic::AtomicUsize::new(0),
+        };
+        let mbox = crate::mailbox::Mailbox::<u32>::new();
+
+        {
+            let f1 = pin!(async {
+                crate::yield_once().await;
+                mbox.post(7);
+            });
+            let f2 = pin!(async {
+                let v = mbox.read().await.expect("read failed");
+                assert_eq!(v, 7);
+            });
+
+            LocalExecutor::new(&env).run([f1, f2]);
+        }
+
+        assert_eq!(env.ticks_calls.load(Ordering::SeqCst), 0);
+
+        // Now run 3 concurrent sleepers waking at tick 10:
+        // - Pass 1 (initial): each `sleep(10)` reads `ticks()` once (3 calls).
+        // - Pass 2 (after `WaitForTick(10)`): each sleeping task checks `expected_tick <= ticks()` (3 calls)
+        //   plus 1 `wakeup_task_at` check per waking sleeper (3 calls) = 9 total.
+        {
+            let s1 = pin!(crate::sleep(Duration::new(10)));
+            let s2 = pin!(crate::sleep(Duration::new(10)));
+            let s3 = pin!(crate::sleep(Duration::new(10)));
+            LocalExecutor::new(&env).run([s1, s2, s3]);
+        }
+
+        assert_eq!(env.ticks_calls.load(Ordering::SeqCst), 9);
     }
 }

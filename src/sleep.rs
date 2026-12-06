@@ -41,16 +41,14 @@ impl Future for Sleep {
         let info = crate::waker::from_waker(cx.waker());
         let executor = info.executor();
 
-        let wake_at_tick = match this.state {
+        match this.state {
             SleepState::Duration(duration) => {
-                let deadline = executor.current_time().saturating_add(duration);
+                let (deadline, poll) = executor.wakeup_task_after(info.task_index(), duration);
                 this.state = SleepState::Deadline(deadline);
-                deadline
+                poll
             }
-            SleepState::Deadline(deadline) => deadline,
-        };
-
-        executor.wakeup_task_at(info.task_index(), wake_at_tick)
+            SleepState::Deadline(deadline) => executor.wakeup_task_at(info.task_index(), deadline),
+        }
     }
 }
 
