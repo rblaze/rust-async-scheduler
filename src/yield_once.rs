@@ -2,6 +2,7 @@ use core::future::Future;
 use core::pin::Pin;
 use core::task::{Context, Poll};
 
+/// Future returned by [`crate::yield_once`].
 #[derive(Debug, Copy, Clone)]
 #[must_use = "futures do nothing unless polled"]
 pub struct Yield {
@@ -9,7 +10,7 @@ pub struct Yield {
 }
 
 impl Yield {
-    pub(crate) fn new() -> Self {
+    pub(crate) const fn new() -> Self {
         Self { ready: false }
     }
 }

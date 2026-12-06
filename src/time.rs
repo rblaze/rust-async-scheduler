@@ -185,13 +185,16 @@ impl core::ops::Div<i64> for Duration {
     }
 }
 
+/// Future returned by [`crate::now`].
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 #[must_use = "futures do nothing unless polled"]
-pub(crate) struct CurrentTime {}
+pub struct CurrentTime {
+    _priv: (),
+}
 
 impl CurrentTime {
-    pub(crate) fn new() -> Self {
-        Self {}
+    pub(crate) const fn new() -> Self {
+        Self { _priv: () }
     }
 }
 
