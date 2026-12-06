@@ -17,6 +17,9 @@
 //!   custom `Future` polling [`Sleep`] must re-poll pending [`Sleep`] children whenever the parent
 //!   task is polled (standard `async`/`await`, `futures::join!`, and `futures::select!` satisfy
 //!   this automatically).
+//! - Cloning or dropping a task's [`core::task::Waker`] briefly enters [`critical_section::with`]
+//!   (avoiding atomic CAS instructions on ARMv6-M targets); uncloned task polls (`yield_once`,
+//!   `sleep`, `sleep_until`, `now`) do not clone or drop a `Waker`.
 
 #![cfg_attr(not(test), no_std)]
 #![warn(missing_docs)]

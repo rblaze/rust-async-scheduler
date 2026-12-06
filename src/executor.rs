@@ -35,6 +35,13 @@ pub trait Environment: Sync + core::fmt::Debug {
     /// must be safe to call from any thread, core, or interrupt handler, including inside a
     /// [`critical_section`].
     ///
+    /// # Performance
+    ///
+    /// `notify` is invoked on **every** task wakeup — including same-executor wakeups such as
+    /// [`crate::yield_once`] and [`crate::mailbox::Mailbox::post`] while the executor is already
+    /// awake — so implementations should be cheap, lock-free, and non-blocking (e.g., an empty
+    /// no-op, a single `SEV` instruction, a hardware doorbell write, or an atomic thread unpark).
+    ///
     /// The default implementation is a no-op, which suffices on single-core bare-metal MCUs where
     /// wakeups only originate from same-core hardware interrupts (whose exit wakes `WFI`
     /// automatically). Multi-core (`SEV` / inter-core interrupt), RTOS, and OS-thread
@@ -42,6 +49,10 @@ pub trait Environment: Sync + core::fmt::Debug {
     fn notify(&self) {}
 
     /// Gets current monotonic tick count.
+    ///
+    /// Queried by [`crate::now`], when arming or checking [`crate::sleep`] /
+    /// [`crate::sleep_until`], and once per sleeping task on each poll pass; the scheduler itself
+    /// does not call `ticks` for tasks that are not awaiting a timer.
     fn ticks(&self) -> Instant;
 }
 
@@ -171,6 +182,15 @@ impl<'a, const N: usize, E: Environment + ?Sized> LocalExecutor<'a, N, E> {
     /// clone indefinitely past task completion (such as inside a completed future's own state, a
     /// `static`/`Cell`, or [`core::mem::forget`]), `run` will block forever rather than returning
     /// with dangling stack pointers.
+    ///
+    /// # `Waker` Critical Sections
+    ///
+    /// To support targets without atomic compare-and-swap (such as ARMv6-M / Cortex-M0+), cloning
+    /// or dropping an executor [`Waker`] (including consuming one via [`Waker::wake`]) briefly
+    /// enters [`critical_section::with`] to update the active-waker count. Polling tasks that do
+    /// not clone `cx.waker()` (such as [`crate::yield_once`], [`crate::sleep`],
+    /// [`crate::sleep_until`], [`crate::now`], or an immediately ready mailbox read) does not
+    /// enter this critical section.
     ///
     /// # Unwinding (`panic = "unwind"`)
     ///
