@@ -170,7 +170,7 @@ impl Drop for UnwindGuard<'_> {
 /// assert_eq!(out, 42);
 /// ```
 #[derive(Debug)]
-pub struct LocalExecutor<'a, const N: usize, E: Environment + ?Sized = dyn Environment> {
+pub struct LocalExecutor<'a, const N: usize, E: Environment + ?Sized + 'a = dyn Environment + 'a> {
     env: &'a E,
     runnable: [AtomicBool; N],
     deadlines: [Mutex<Cell<Option<Instant>>>; N],

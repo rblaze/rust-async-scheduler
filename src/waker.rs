@@ -51,7 +51,7 @@ impl<'e> WakerInfo<'e> {
 
 pub(crate) fn from_waker<'a>(waker: &'a Waker) -> &'a WakerInfo<'a> {
     assert!(
-        core::ptr::eq(waker.vtable(), &WAKER_VTABLE),
+        core::ptr::eq(waker.vtable(), &raw const WAKER_VTABLE),
         "async-scheduler future polled with foreign or wrapped Waker"
     );
 
