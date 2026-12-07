@@ -31,20 +31,36 @@ impl Future for Yield {
 
 #[cfg(test)]
 mod tests {
-    use crate::test_utils::block_on;
+    use core::cell::RefCell;
+    use core::pin::pin;
+
+    use crate::executor::LocalExecutor;
+    use crate::test_utils::TestEnvironment;
 
     #[test]
-    fn yield_and_wake() {
-        let v = block_on(async {
-            for _ in 0..10 {
-                println!("iter enter");
-                crate::yield_once().await;
-                println!("iter exit");
-            }
+    fn yield_interleaves_tasks() {
+        let env = TestEnvironment::new();
+        let log = RefCell::new(Vec::new());
 
-            42
-        });
+        {
+            let task = |id: usize| {
+                let log = &log;
+                async move {
+                    for step in 0..3 {
+                        log.borrow_mut().push((id, step));
+                        crate::yield_once().await;
+                    }
+                }
+            };
+            let f0 = pin!(task(0));
+            let f1 = pin!(task(1));
 
-        assert_eq!(v, 42);
+            LocalExecutor::new(&env).run([f0, f1]);
+        }
+
+        assert_eq!(
+            log.into_inner(),
+            [(0, 0), (1, 0), (0, 1), (1, 1), (0, 2), (1, 2)]
+        );
     }
 }

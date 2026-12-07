@@ -336,6 +336,10 @@ impl<'a, const N: usize, E: Environment + ?Sized> LocalExecutor<'a, N, E> {
         };
 
         if should_poll {
+            // SAFETY: `to_raw_waker` pairs `waker_info` with the matching `WAKER_VTABLE`, and
+            // `waker_info` (borrowed from `run`'s stack frame) outlives this `poll` call. The
+            // waker is uncounted, so `ManuallyDrop` must skip its drop to keep the active-waker
+            // count balanced; clones made from it during `poll` are counted normally.
             let waker = ManuallyDrop::new(unsafe { Waker::from_raw(waker_info.to_raw_waker()) });
             let mut context = Context::from_waker(&waker);
 
@@ -443,36 +447,40 @@ mod tests {
 
     use super::*;
 
-    async fn add(a: i32, b: i32) -> i32 {
-        a + b
-    }
-
-    async fn side_effect_add(a: i32, b: i32, ret: &mut i32) {
-        *ret = add(a, b).await;
-    }
-
     #[test]
-    fn test_spawn() {
-        let mut v = 0;
-        {
-            let env = TestEnvironment::new();
-            let f = pin!(side_effect_add(1, 2, &mut v));
+    fn runs_with_non_static_dyn_environment() {
+        // Non-`'static` environment: borrows a `TestEnvironment` from the enclosing scope.
+        #[derive(Debug)]
+        struct BorrowedEnv<'t>(&'t TestEnvironment);
 
-            LocalExecutor::new(&env).run([f]);
+        impl Environment for BorrowedEnv<'_> {
+            fn wait_for_event_with_deadline(&self, event: &AtomicBool, tick: Option<Instant>) {
+                self.0.wait_for_event_with_deadline(event, tick);
+            }
+
+            fn notify(&self) {
+                self.0.notify();
+            }
+
+            fn ticks(&self) -> Instant {
+                self.0.ticks()
+            }
         }
-        // Check that task was actually run
-        assert_eq!(v, 3);
 
-        // Also verify dynamic dispatch via `&dyn Environment`:
-        let mut v_dyn = 0;
-        {
-            let env = TestEnvironment::new();
-            let dyn_env: &dyn Environment = &env;
-            let f = pin!(side_effect_add(4, 5, &mut v_dyn));
-
-            LocalExecutor::new(dyn_env).run([f]);
+        // Must compile: the default `E` is `dyn Environment + 'a`, not `dyn Environment + 'static`.
+        fn dyn_executor<'a>(env: &'a dyn Environment) -> LocalExecutor<'a, 1> {
+            LocalExecutor::new(env)
         }
-        assert_eq!(v_dyn, 9);
+
+        let inner = TestEnvironment::new();
+        let env = BorrowedEnv(&inner);
+        let mut done = false;
+        {
+            let f = pin!(async { done = true });
+            dyn_executor(&env).run([f]);
+        }
+
+        assert!(done);
     }
 
     #[test]
@@ -527,6 +535,31 @@ mod tests {
     }
 
     #[test]
+    fn in_flight_waker_dropped_without_wake_waits_before_drop() {
+        let (tx, rx) = std::sync::mpsc::channel::<Waker>();
+        let dropped = AtomicBool::new(false);
+
+        std::thread::scope(|s| {
+            let dropped_ref = &dropped;
+            s.spawn(move || {
+                let waker = rx.recv().expect("failed to receive waker");
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                dropped_ref.store(true, Ordering::SeqCst);
+                drop(waker);
+            });
+
+            let env = TestEnvironment::new();
+            let f = pin!(core::future::poll_fn(|cx| {
+                tx.send(cx.waker().clone()).expect("failed to send waker");
+                Poll::Ready(())
+            }));
+
+            LocalExecutor::new(&env).run([f]);
+            assert!(dropped.load(Ordering::SeqCst));
+        });
+    }
+
+    #[test]
     fn multi_executor_mailbox_ping_pong() {
         fn assert_send_sync<T: Send + Sync>() {}
         assert_send_sync::<LocalExecutor<'_, 2>>();
@@ -568,31 +601,7 @@ mod tests {
 
     #[test]
     fn non_timer_tasks_never_query_ticks() {
-        #[derive(Debug)]
-        struct CountingEnv {
-            inner: TestEnvironment,
-            ticks_calls: std::sync::atomic::AtomicUsize,
-        }
-
-        impl Environment for CountingEnv {
-            fn wait_for_event_with_deadline(&self, event: &AtomicBool, tick: Option<Instant>) {
-                self.inner.wait_for_event_with_deadline(event, tick);
-            }
-
-            fn notify(&self) {
-                self.inner.notify();
-            }
-
-            fn ticks(&self) -> Instant {
-                self.ticks_calls.fetch_add(1, Ordering::SeqCst);
-                self.inner.ticks()
-            }
-        }
-
-        let env = CountingEnv {
-            inner: TestEnvironment::new(),
-            ticks_calls: std::sync::atomic::AtomicUsize::new(0),
-        };
+        let env = TestEnvironment::new();
         let mbox = crate::mailbox::Mailbox::<u32>::new();
 
         {
@@ -608,12 +617,17 @@ mod tests {
             LocalExecutor::new(&env).run([f1, f2]);
         }
 
-        assert_eq!(env.ticks_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(env.ticks_calls(), 0);
+    }
 
-        // Now run 3 concurrent sleepers waking at tick 10:
+    #[test]
+    fn sleeping_tasks_query_ticks_per_task() {
+        let env = TestEnvironment::new();
+
+        // 3 concurrent sleepers waking at tick 10:
         // - Pass 1 (initial): each `sleep(10)` reads `ticks()` once (3 calls).
-        // - Pass 2 (after `WaitForTick(10)`): each sleeping task checks `expected_tick <= ticks()` (3 calls)
-        //   plus 1 `wakeup_task_at` check per waking sleeper (3 calls) = 9 total.
+        // - Pass 2 (after `WaitForTick(10)`): each sleeping task checks `expected_tick <= ticks()`
+        //   (3 calls) plus 1 `wakeup_task_at` check per waking sleeper (3 calls) = 9 total.
         {
             let s1 = pin!(crate::sleep(Duration::new(10)));
             let s2 = pin!(crate::sleep(Duration::new(10)));
@@ -621,7 +635,7 @@ mod tests {
             LocalExecutor::new(&env).run([s1, s2, s3]);
         }
 
-        assert_eq!(env.ticks_calls.load(Ordering::SeqCst), 9);
+        assert_eq!(env.ticks_calls(), 9);
     }
 
     #[test]

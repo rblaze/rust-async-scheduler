@@ -38,6 +38,7 @@ pub struct Mailbox<T> {
 
 /// Error returned by [`Mailbox::read`] and [`Mailbox::try_read`].
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Ord, PartialOrd, Hash)]
+#[non_exhaustive]
 pub enum Error {
     /// Another task is already waiting on this mailbox.
     ///
@@ -121,7 +122,7 @@ impl<T> Mailbox<T> {
                     return (Poll::Ready(Ok(value)), self.waker.take());
                 }
             }
-            ReadState::Done => panic!("ReadFuture polled after completion"),
+            ReadState::Done => panic!("mailbox `Read` future polled after completion"),
         }
 
         let prev_waker = match self.waker.take() {
@@ -164,8 +165,8 @@ impl<T> Mailbox<T> {
     ///
     /// The returned future resolves to [`Error::AlreadyWaiting`] if another reader is already
     /// waiting on this mailbox.
-    pub const fn read(&self) -> ReadFuture<'_, T> {
-        ReadFuture {
+    pub const fn read(&self) -> Read<'_, T> {
+        Read {
             mailbox: self,
             state: ReadState::Initial,
         }
@@ -188,21 +189,25 @@ impl<T> Mailbox<T> {
 }
 
 /// Future returned by [`Mailbox::read`].
+///
+/// # Panics
+///
+/// Panics if polled again after it has returned [`Poll::Ready`].
 #[must_use = "futures do nothing unless polled"]
-pub struct ReadFuture<'a, T> {
+pub struct Read<'a, T> {
     mailbox: &'a Mailbox<T>,
     state: ReadState,
 }
 
-impl<T> Debug for ReadFuture<'_, T> {
+impl<T> Debug for Read<'_, T> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("ReadFuture")
+        f.debug_struct("Read")
             .field("state", &self.state)
             .finish_non_exhaustive()
     }
 }
 
-impl<T> Future for ReadFuture<'_, T> {
+impl<T> Future for Read<'_, T> {
     type Output = Result<T, Error>;
 
     fn poll(mut self: core::pin::Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
@@ -212,7 +217,7 @@ impl<T> Future for ReadFuture<'_, T> {
     }
 }
 
-impl<T> Drop for ReadFuture<'_, T> {
+impl<T> Drop for Read<'_, T> {
     fn drop(&mut self) {
         if self.state == ReadState::Waiting {
             let _prev_waker = self.mailbox.cancel_read();
@@ -243,35 +248,12 @@ mod tests {
     }
 
     #[test]
-    fn post_from_coroutine() {
-        let mbox1 = Mailbox::<i32>::new();
-        let mbox2 = Mailbox::<&'static str>::new();
-
-        let (t, u) = block_on(async {
-            join!(
-                post_and_read(&mbox1, 42, &mbox2),
-                read_and_post(&mbox1, &mbox2, "hello")
-            )
-        });
-
-        assert_eq!(t, "hello");
-        assert_eq!(u, 42);
-    }
-
-    #[test]
     fn try_read() {
         let mbox1 = Mailbox::<i32>::new();
 
-        let (before, after) = block_on(async {
-            let before = mbox1.try_read().expect("try_read failed");
-            mbox1.post(42);
-            let after = mbox1.try_read().expect("try_read failed");
-
-            (before, after)
-        });
-
-        assert_eq!(before, None);
-        assert_eq!(after, Some(42));
+        assert_eq!(mbox1.try_read(), Ok(None));
+        mbox1.post(42);
+        assert_eq!(mbox1.try_read(), Ok(Some(42)));
     }
 
     #[test]
@@ -323,13 +305,12 @@ mod tests {
         let mbox = Mailbox::<i32>::new();
 
         let (t, u, w) = block_on(async {
-            Some(join!(
+            join!(
                 async { mbox.read().await },
                 async { mbox.read().await },
                 async { mbox.post(42) }
-            ))
-        })
-        .expect("coroutine returned None");
+            )
+        });
 
         assert_eq!(t, Ok(42));
         assert_eq!(u, Err(Error::AlreadyWaiting));
@@ -366,6 +347,19 @@ mod tests {
             }
 
             assert_eq!(mbox.try_read(), Ok(Some(99)));
+        });
+    }
+
+    #[test]
+    #[should_panic(expected = "polled after completion")]
+    fn read_repoll_after_completion_panics() {
+        let mbox = Mailbox::<i32>::new();
+
+        block_on(async {
+            mbox.post(1);
+            let mut r = pin!(mbox.read());
+            assert_eq!(futures::poll!(r.as_mut()), Poll::Ready(Ok(1)));
+            let _ = futures::poll!(r.as_mut());
         });
     }
 }

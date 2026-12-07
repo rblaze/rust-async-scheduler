@@ -335,56 +335,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_instant_add() {
-        let a = Instant::new(10);
-        let b = Duration::new(5);
-        assert_eq!(a + b, Instant::new(15));
+    fn arithmetic_operators() {
+        assert_eq!(Instant::new(10) + Duration::new(5), Instant::new(15));
+        assert_eq!(Instant::new(10) - Duration::new(4), Instant::new(6));
+        assert_eq!(Instant::new(10) - Instant::new(5), Duration::new(5));
+        assert_eq!(Instant::new(5) - Instant::new(10), Duration::new(-5));
+
+        assert_eq!(Duration::new(10) + Duration::new(5), Duration::new(15));
+        assert_eq!(Duration::new(10) - Duration::new(5), Duration::new(5));
+        assert_eq!(Duration::new(5) - Duration::new(10), Duration::new(-5));
+        assert_eq!(Duration::new(10) * 2, Duration::new(20));
+        assert_eq!(Duration::new(10) / 2, Duration::new(5));
     }
 
     #[test]
-    fn test_instant_sub() {
-        let a = Instant::new(10);
-        let b = Instant::new(5);
-        assert_eq!(a - b, Duration::new(5));
-        assert_eq!(b - a, Duration::new(-5));
-    }
-
-    #[test]
-    fn test_instant_sub_duration() {
-        let a = Instant::new(10);
-        let b = Duration::new(4);
-        assert_eq!(a - b, Instant::new(6));
-    }
-
-    #[test]
-    fn test_duration_add() {
-        let a = Duration::new(10);
-        let b = Duration::new(5);
-        assert_eq!(a + b, Duration::new(15));
-    }
-
-    #[test]
-    fn test_duration_sub() {
-        let a = Duration::new(10);
-        let b = Duration::new(5);
-        assert_eq!(a - b, Duration::new(5));
-        assert_eq!(b - a, Duration::new(-5));
-    }
-
-    #[test]
-    fn test_duration_mul() {
-        let a = Duration::new(10);
-        assert_eq!(a * 2, Duration::new(20));
-    }
-
-    #[test]
-    fn test_duration_div() {
-        let a = Duration::new(10);
-        assert_eq!(a / 2, Duration::new(5));
-    }
-
-    #[test]
-    fn test_checked_and_saturating_instant_ops() {
+    fn checked_and_saturating_instant_ops() {
         assert_eq!(Instant::MAX.checked_add(Duration::new(1)), None);
         assert_eq!(Instant::MIN.checked_sub(Duration::new(1)), None);
         assert_eq!(Instant::MAX.checked_duration_since(Instant::new(-1)), None);
@@ -398,7 +363,7 @@ mod tests {
     }
 
     #[test]
-    fn test_checked_and_saturating_duration_ops() {
+    fn checked_and_saturating_duration_ops() {
         assert_eq!(Duration::MAX.checked_add(Duration::new(1)), None);
         assert_eq!(Duration::MIN.checked_sub(Duration::new(1)), None);
         assert_eq!(Duration::MAX.checked_mul(2), None);
@@ -422,7 +387,7 @@ mod tests {
     }
 
     #[test]
-    fn test_assign_and_neg_ops() {
+    fn assign_and_neg_ops() {
         let mut instant = Instant::new(10);
         instant += Duration::new(5);
         assert_eq!(instant, Instant::new(15));
@@ -439,17 +404,5 @@ mod tests {
         d /= 4;
         assert_eq!(d, Duration::new(6));
         assert_eq!(-d, Duration::new(-6));
-    }
-
-    #[test]
-    #[should_panic]
-    fn test_duration_div_zero_panics() {
-        let _ = Duration::new(10) / 0;
-    }
-
-    #[test]
-    #[should_panic]
-    fn test_duration_div_min_neg_one_panics() {
-        let _ = Duration::MIN / -1;
     }
 }

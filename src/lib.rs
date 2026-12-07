@@ -25,6 +25,7 @@
 #![warn(missing_docs)]
 #![deny(clippy::unwrap_used)]
 #![deny(clippy::unwrap_in_result)]
+#![deny(clippy::undocumented_unsafe_blocks)]
 
 pub mod executor;
 pub mod mailbox;

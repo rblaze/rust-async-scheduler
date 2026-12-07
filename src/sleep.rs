@@ -60,7 +60,7 @@ impl Future for Sleep {
 mod tests {
     use std::pin::pin;
 
-    use crate::executor::LocalExecutor;
+    use crate::executor::{Environment, LocalExecutor};
     use crate::test_utils::TestEnvironment;
     use crate::time::{Duration, Instant};
 
@@ -73,8 +73,7 @@ mod tests {
             for _ in 0..10 {
                 crate::sleep(Duration::new(10)).await;
 
-                let now = env.current_tick();
-                println!("sleep enter {}, exit {}", start_tick, now);
+                let now = env.ticks();
                 assert_eq!(now - start_tick, Duration::new(10));
                 start_tick = now;
             }
@@ -95,6 +94,13 @@ mod tests {
                 futures::poll!(max_sleep.as_mut()),
                 core::task::Poll::Pending
             );
+            // `wakeup_task_after` reports `Pending` for any positive duration, so only a re-poll
+            // (checking the stored deadline against `now`) distinguishes a saturated deadline
+            // from one that wrapped into the past.
+            assert_eq!(
+                futures::poll!(max_sleep.as_mut()),
+                core::task::Poll::Pending
+            );
         });
     }
 
@@ -108,7 +114,7 @@ mod tests {
             for _ in 0..10 {
                 deadline += Duration::new(10);
                 crate::sleep_until(deadline).await;
-                assert_eq!(env.current_tick(), deadline);
+                assert_eq!(env.ticks(), deadline);
             }
 
             // A deadline in the past resolves immediately on first poll.
@@ -139,5 +145,32 @@ mod tests {
         }
 
         assert_eq!(wake_ticks, [Instant::new(15), Instant::new(5)]);
+    }
+
+    #[test]
+    fn joined_sleeps_in_one_task_wake_at_each_deadline() {
+        let env = TestEnvironment::new();
+        let mut long_woke = Instant::MIN;
+        let mut short_woke = Instant::MIN;
+
+        {
+            let f = pin!(async {
+                futures::join!(
+                    async {
+                        crate::sleep(Duration::new(10)).await;
+                        long_woke = crate::now().await;
+                    },
+                    async {
+                        crate::sleep(Duration::new(5)).await;
+                        short_woke = crate::now().await;
+                    },
+                );
+            });
+
+            LocalExecutor::new(&env).run([f]);
+        }
+
+        assert_eq!(short_woke, Instant::new(5));
+        assert_eq!(long_woke, Instant::new(10));
     }
 }
