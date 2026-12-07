@@ -21,6 +21,13 @@
 //!   (avoiding atomic CAS instructions on ARMv6-M targets); uncloned task polls (`yield_once`,
 //!   `sleep`, `sleep_until`, `now`) do not clone or drop a `Waker`.
 //!
+//! # `critical-section` Setup
+//!
+//! Downstream binary crates and test binaries must link a [`critical_section`] implementation for
+//! their target — for example, `cortex-m` with `features = ["critical-section-single-core"]` (or a
+//! HAL-provided implementation) on bare metal, or
+//! `critical-section = { version = "1", features = ["std"] }` in `std` binaries and host tests.
+//!
 //! # Example
 //!
 //! ```
@@ -77,6 +84,8 @@
 
 #![cfg_attr(not(test), no_std)]
 #![warn(missing_docs)]
+#![warn(missing_debug_implementations)]
+#![warn(unreachable_pub)]
 #![deny(clippy::unwrap_used)]
 #![deny(clippy::unwrap_in_result)]
 #![deny(clippy::undocumented_unsafe_blocks)]
@@ -284,3 +293,46 @@ struct ReadmeDoctests;
 
 #[cfg(test)]
 mod test_utils;
+
+#[cfg(test)]
+mod auto_trait_tests {
+    use core::cell::Cell;
+    use std::rc::Rc;
+
+    use crate::executor::LocalExecutor;
+    use crate::test_utils::TestEnvironment;
+    use crate::time::{Duration, Instant};
+    use crate::{Now, Sleep, Yield};
+
+    fn assert_send<T: Send>() {}
+    fn assert_sync<T: Sync>() {}
+    fn assert_unpin<T: Unpin>() {}
+    fn assert_send_sync_unpin<T: Send + Sync + Unpin>() {}
+
+    #[test]
+    fn public_types_implement_expected_auto_traits() {
+        assert_send_sync_unpin::<Instant>();
+        assert_send_sync_unpin::<Duration>();
+        assert_send_sync_unpin::<Sleep>();
+        assert_send_sync_unpin::<Yield>();
+        assert_send_sync_unpin::<Now>();
+        assert_send_sync_unpin::<crate::mailbox::Error>();
+        assert_send_sync_unpin::<crate::sync::mailbox::Error>();
+        assert_send_sync_unpin::<LocalExecutor<'_, 2>>();
+        assert_send_sync_unpin::<LocalExecutor<'_, 2, TestEnvironment>>();
+
+        // `Cell<u32>` is `Send + !Sync`, verifying `sync::mailbox` only requires `T: Send`.
+        assert_send_sync_unpin::<crate::sync::mailbox::Mailbox<Cell<u32>>>();
+        assert_send_sync_unpin::<crate::sync::mailbox::Read<'_, Cell<u32>>>();
+        assert_unpin::<crate::sync::mailbox::Mailbox<Rc<u32>>>();
+        assert_unpin::<crate::sync::mailbox::Read<'_, Rc<u32>>>();
+
+        // Thread-local `mailbox::Mailbox<T>` is `Send` when `T: Send`, and always `Unpin`.
+        assert_send::<crate::mailbox::Mailbox<Cell<u32>>>();
+        assert_unpin::<crate::mailbox::Mailbox<Rc<u32>>>();
+        assert_unpin::<crate::mailbox::Read<'_, Rc<u32>>>();
+
+        // Sanity-check `assert_sync` helper stays exercised.
+        assert_sync::<crate::sync::mailbox::Mailbox<u32>>();
+    }
+}

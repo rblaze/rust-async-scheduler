@@ -23,26 +23,26 @@ pub(crate) struct WakerInfo<'e> {
 }
 
 impl<'e> WakerInfo<'e> {
-    pub fn new(task_index: usize, executor: *const (dyn Executor + 'e)) -> Self {
+    pub(crate) fn new(task_index: usize, executor: *const (dyn Executor + 'e)) -> Self {
         Self {
             task_index,
             executor,
         }
     }
 
-    pub const fn to_raw_waker(&self) -> RawWaker {
+    pub(crate) const fn to_raw_waker(&self) -> RawWaker {
         let ptr = core::ptr::from_ref(self).cast::<()>();
         RawWaker::new(ptr, &WAKER_VTABLE)
     }
 
-    pub fn executor(&self) -> &(dyn Executor + 'e) {
+    pub(crate) fn executor(&self) -> &(dyn Executor + 'e) {
         // SAFETY: `executor` is set by `LocalExecutor::run` to point at itself, and the executor
         // outlives every reachable `WakerInfo` (see the module-level lifetime invariant). It is
         // only ever accessed through shared references, and `Executor: Sync`.
         unsafe { self.executor.as_ref().expect("executor is null") }
     }
 
-    pub fn task_index(&self) -> usize {
+    pub(crate) fn task_index(&self) -> usize {
         self.task_index
     }
 

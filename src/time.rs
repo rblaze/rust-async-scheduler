@@ -39,7 +39,7 @@ impl Instant {
 
     /// Returns the raw tick count for this [`Instant`].
     #[must_use]
-    pub const fn ticks(&self) -> i64 {
+    pub const fn ticks(self) -> i64 {
         self.0
     }
 
@@ -130,7 +130,7 @@ impl Duration {
 
     /// Returns the signed tick count for this [`Duration`].
     #[must_use]
-    pub const fn ticks(&self) -> i64 {
+    pub const fn ticks(self) -> i64 {
         self.0
     }
 
@@ -307,6 +307,14 @@ impl core::ops::Mul<i64> for Duration {
     }
 }
 
+impl core::ops::Mul<Duration> for i64 {
+    type Output = Duration;
+
+    fn mul(self, rhs: Duration) -> Self::Output {
+        Duration(self * rhs.0)
+    }
+}
+
 impl core::ops::MulAssign<i64> for Duration {
     fn mul_assign(&mut self, rhs: i64) {
         *self = *self * rhs;
@@ -335,13 +343,31 @@ impl core::ops::Neg for Duration {
     }
 }
 
+impl core::iter::Sum for Duration {
+    fn sum<I: Iterator<Item = Self>>(iter: I) -> Self {
+        iter.fold(Self::ZERO, |acc, d| acc + d)
+    }
+}
+
+impl<'a> core::iter::Sum<&'a Self> for Duration {
+    fn sum<I: Iterator<Item = &'a Self>>(iter: I) -> Self {
+        iter.fold(Self::ZERO, |acc, &d| acc + d)
+    }
+}
+
 /// Future returned by [`crate::now`].
 ///
 /// See [`crate::now`] for an example.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 #[must_use = "futures do nothing unless polled"]
 pub struct Now {
     _priv: (),
+}
+
+impl core::fmt::Debug for Now {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Now").finish()
+    }
 }
 
 impl Now {
@@ -377,7 +403,13 @@ mod tests {
         assert_eq!(Duration::new(10) - Duration::new(5), Duration::new(5));
         assert_eq!(Duration::new(5) - Duration::new(10), Duration::new(-5));
         assert_eq!(Duration::new(10) * 2, Duration::new(20));
+        assert_eq!(2 * Duration::new(10), Duration::new(20));
         assert_eq!(Duration::new(10) / 2, Duration::new(5));
+
+        let parts = [Duration::new(3), Duration::new(4), Duration::new(-2)];
+        assert_eq!(parts.into_iter().sum::<Duration>(), Duration::new(5));
+        assert_eq!(parts.iter().sum::<Duration>(), Duration::new(5));
+        assert_eq!(format!("{:?}", crate::now()), "Now");
     }
 
     #[test]

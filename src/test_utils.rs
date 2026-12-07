@@ -13,7 +13,7 @@ pub(crate) struct TestEnvironment {
 }
 
 impl TestEnvironment {
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             tick: AtomicI64::new(0),
             ticks_calls: AtomicUsize::new(0),
@@ -22,7 +22,7 @@ impl TestEnvironment {
     }
 
     /// Number of [`Environment::ticks`] calls made so far.
-    pub fn ticks_calls(&self) -> usize {
+    pub(crate) fn ticks_calls(&self) -> usize {
         self.ticks_calls.load(Ordering::SeqCst)
     }
 }
@@ -58,7 +58,7 @@ impl Environment for TestEnvironment {
     }
 }
 
-pub fn block_on<T>(future: impl Future<Output = T>) -> T {
+pub(crate) fn block_on<T>(future: impl Future<Output = T>) -> T {
     let mut ret = None;
 
     {

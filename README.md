@@ -13,6 +13,8 @@ Zero-allocation, `no_std` cooperative async coroutine scheduler designed for res
 
 ## Usage
 
+`async-scheduler` uses [`critical-section`](https://crates.io/crates/critical-section) so it runs on targets without atomic compare-and-swap (such as ARMv6-M). Downstream binary crates and test binaries must enable a `critical-section` implementation for their target — for example, `cortex-m` with `features = ["critical-section-single-core"]` (or your HAL's provider) on bare metal, or `critical-section = { version = "1", features = ["std"] }` on `std`.
+
 ```rust
 use core::pin::pin;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
