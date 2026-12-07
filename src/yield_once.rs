@@ -3,6 +3,8 @@ use core::pin::Pin;
 use core::task::{Context, Poll};
 
 /// Future returned by [`crate::yield_once`].
+///
+/// See [`crate::yield_once`] for an example.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[must_use = "futures do nothing unless polled"]
 pub struct Yield {

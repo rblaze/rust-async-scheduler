@@ -35,11 +35,13 @@ pub struct Mailbox<T> {
     inner: Mutex<crate::mailbox::Mailbox<T>>,
 }
 
-impl<T: Debug + Copy> Debug for Mailbox<T> {
+impl<T> Debug for Mailbox<T> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        let value = critical_section::with(|cs| self.inner.borrow(cs).get_value());
+        let (has_value, has_reader) =
+            critical_section::with(|cs| self.inner.borrow(cs).debug_state());
         f.debug_struct("sync::Mailbox")
-            .field("value", &value)
+            .field("has_value", &has_value)
+            .field("has_reader", &has_reader)
             .finish_non_exhaustive()
     }
 }
@@ -82,6 +84,47 @@ impl<T> Mailbox<T> {
     ///
     /// The returned future resolves to [`Error::AlreadyWaiting`] if another reader is already
     /// waiting on this mailbox.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use core::pin::pin;
+    /// use async_scheduler::executor::LocalExecutor;
+    /// use async_scheduler::sync::mailbox::Mailbox;
+    /// use async_scheduler::time::Duration;
+    /// # #[derive(Debug, Default)]
+    /// # struct SimEnv(core::sync::atomic::AtomicI64);
+    /// # impl async_scheduler::executor::Environment for SimEnv {
+    /// #     fn wait_for_event_with_deadline(
+    /// #         &self,
+    /// #         event: &core::sync::atomic::AtomicBool,
+    /// #         tick: Option<async_scheduler::time::Instant>,
+    /// #     ) {
+    /// #         use core::sync::atomic::Ordering;
+    /// #         if !event.load(Ordering::Acquire) && let Some(deadline) = tick {
+    /// #             self.0.fetch_max(deadline.ticks(), Ordering::Relaxed);
+    /// #         }
+    /// #     }
+    /// #     fn ticks(&self) -> async_scheduler::time::Instant {
+    /// #         async_scheduler::time::Instant::new(self.0.load(core::sync::atomic::Ordering::Relaxed))
+    /// #     }
+    /// # }
+    ///
+    /// // Typically written by an interrupt handler or another core.
+    /// static SAMPLES: Mailbox<u16> = Mailbox::new();
+    ///
+    /// let env = SimEnv::default();
+    /// let mut got = 0;
+    /// {
+    ///     let consumer = pin!(async { got = SAMPLES.read().await.expect("single reader") });
+    ///     let simulated_isr = pin!(async {
+    ///         async_scheduler::sleep(Duration::new(5)).await;
+    ///         SAMPLES.post(512);
+    ///     });
+    ///     LocalExecutor::new(&env).run([consumer, simulated_isr]);
+    /// }
+    /// assert_eq!(got, 512);
+    /// ```
     pub const fn read(&self) -> Read<'_, T> {
         Read {
             mailbox: self,
@@ -102,6 +145,8 @@ impl<T> Mailbox<T> {
 }
 
 /// Future returned by [`Mailbox::read`].
+///
+/// See [`Mailbox::read`] for an example.
 ///
 /// # Panics
 ///

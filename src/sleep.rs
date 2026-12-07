@@ -14,6 +14,8 @@ enum SleepState {
 
 /// Future returned by [`crate::sleep`] and [`crate::sleep_until`].
 ///
+/// See those functions for examples.
+///
 /// Must be polled directly on a [`crate::executor::LocalExecutor`] without wrapping `cx.waker()`.
 /// Because deadlines are stored per-task on the executor and cleared before each poll, any custom
 /// parent `Future` must re-poll a pending `Sleep` whenever the parent task is polled.

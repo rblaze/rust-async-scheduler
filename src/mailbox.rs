@@ -37,6 +37,25 @@ pub struct Mailbox<T> {
 }
 
 /// Error returned by [`Mailbox::read`] and [`Mailbox::try_read`].
+///
+/// # Examples
+///
+/// ```
+/// use core::future::Future;
+/// use core::pin::pin;
+/// use core::task::{Context, Waker};
+/// use async_scheduler::mailbox::{Error, Mailbox};
+///
+/// let mbox = Mailbox::<u32>::new();
+///
+/// // Start a read and leave it pending.
+/// let mut reader = pin!(mbox.read());
+/// assert!(reader.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_pending());
+///
+/// // A second reader is rejected while the first one waits.
+/// assert_eq!(mbox.try_read(), Err(Error::AlreadyWaiting));
+/// assert_eq!(Error::AlreadyWaiting.to_string(), "mailbox already awaited");
+/// ```
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Ord, PartialOrd, Hash)]
 #[non_exhaustive]
 pub enum Error {
@@ -56,10 +75,12 @@ impl Display for Error {
 
 impl core::error::Error for Error {}
 
-impl<T: Debug + Copy> Debug for Mailbox<T> {
+impl<T> Debug for Mailbox<T> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let (has_value, has_reader) = self.debug_state();
         f.debug_struct("Mailbox")
-            .field("value", &self.value)
+            .field("has_value", &has_value)
+            .field("has_reader", &has_reader)
             .finish_non_exhaustive()
     }
 }
@@ -67,12 +88,6 @@ impl<T: Debug + Copy> Debug for Mailbox<T> {
 impl<T> Default for Mailbox<T> {
     fn default() -> Self {
         Self::new()
-    }
-}
-
-impl<T: Copy> Mailbox<T> {
-    pub(crate) fn get_value(&self) -> Option<T> {
-        self.value.get()
     }
 }
 
@@ -91,6 +106,14 @@ impl<T> Mailbox<T> {
             waker: Cell::new(None),
             has_reader: Cell::new(false),
         }
+    }
+
+    /// Returns `(has_value, has_reader)` without requiring `T: Copy` or `T: Debug`.
+    pub(crate) fn debug_state(&self) -> (bool, bool) {
+        let value = self.value.take();
+        let has_value = value.is_some();
+        self.value.set(value);
+        (has_value, self.has_reader.get())
     }
 
     pub(crate) fn post_inner(&self, value: T) -> (Option<T>, Option<Waker>) {
@@ -165,6 +188,44 @@ impl<T> Mailbox<T> {
     ///
     /// The returned future resolves to [`Error::AlreadyWaiting`] if another reader is already
     /// waiting on this mailbox.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use core::pin::pin;
+    /// use async_scheduler::executor::LocalExecutor;
+    /// use async_scheduler::mailbox::Mailbox;
+    /// # #[derive(Debug, Default)]
+    /// # struct SimEnv(core::sync::atomic::AtomicI64);
+    /// # impl async_scheduler::executor::Environment for SimEnv {
+    /// #     fn wait_for_event_with_deadline(
+    /// #         &self,
+    /// #         event: &core::sync::atomic::AtomicBool,
+    /// #         tick: Option<async_scheduler::time::Instant>,
+    /// #     ) {
+    /// #         use core::sync::atomic::Ordering;
+    /// #         if !event.load(Ordering::Acquire) && let Some(deadline) = tick {
+    /// #             self.0.fetch_max(deadline.ticks(), Ordering::Relaxed);
+    /// #         }
+    /// #     }
+    /// #     fn ticks(&self) -> async_scheduler::time::Instant {
+    /// #         async_scheduler::time::Instant::new(self.0.load(core::sync::atomic::Ordering::Relaxed))
+    /// #     }
+    /// # }
+    ///
+    /// let env = SimEnv::default();
+    /// let mbox = Mailbox::new();
+    /// let mut got = 0;
+    /// {
+    ///     let consumer = pin!(async { got = mbox.read().await.expect("single reader") });
+    ///     let producer = pin!(async {
+    ///         async_scheduler::yield_once().await;
+    ///         mbox.post(7);
+    ///     });
+    ///     LocalExecutor::new(&env).run([consumer, producer]);
+    /// }
+    /// assert_eq!(got, 7);
+    /// ```
     pub const fn read(&self) -> Read<'_, T> {
         Read {
             mailbox: self,
@@ -189,6 +250,8 @@ impl<T> Mailbox<T> {
 }
 
 /// Future returned by [`Mailbox::read`].
+///
+/// See [`Mailbox::read`] for an example.
 ///
 /// # Panics
 ///

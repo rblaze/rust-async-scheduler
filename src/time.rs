@@ -8,6 +8,21 @@
 use core::task::{Context, Poll};
 
 /// Monotonic point in time measured in [`Environment`](crate::executor::Environment) ticks.
+///
+/// # Examples
+///
+/// ```
+/// use async_scheduler::time::{Duration, Instant};
+///
+/// let start = Instant::new(100);
+/// let deadline = start + Duration::new(50);
+///
+/// assert!(deadline > start);
+/// assert_eq!(deadline - start, Duration::new(50));
+/// assert_eq!(deadline.ticks(), 150);
+/// assert_eq!(Instant::MAX.checked_add(Duration::new(1)), None);
+/// assert_eq!(Instant::MAX.saturating_add(Duration::new(1)), Instant::MAX);
+/// ```
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Instant(i64);
 
@@ -82,7 +97,22 @@ impl core::fmt::Display for Instant {
 }
 
 /// Signed length of a time interval measured in ticks.
-#[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+///
+/// [`Duration::default()`] is [`Duration::ZERO`].
+///
+/// # Examples
+///
+/// ```
+/// use async_scheduler::time::Duration;
+///
+/// let period = Duration::new(10);
+/// assert_eq!(period * 3, Duration::new(30));
+/// assert_eq!(period - Duration::new(25), Duration::new(-15)); // durations are signed
+/// assert_eq!(Duration::new(-15).abs(), Duration::new(15));
+/// assert_eq!(Duration::default(), Duration::ZERO);
+/// assert_eq!(Duration::MAX.checked_mul(2), None);
+/// ```
+#[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub struct Duration(i64);
 
 impl Duration {
@@ -306,19 +336,21 @@ impl core::ops::Neg for Duration {
 }
 
 /// Future returned by [`crate::now`].
+///
+/// See [`crate::now`] for an example.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[must_use = "futures do nothing unless polled"]
-pub struct CurrentTime {
+pub struct Now {
     _priv: (),
 }
 
-impl CurrentTime {
+impl Now {
     pub(crate) const fn new() -> Self {
         Self { _priv: () }
     }
 }
 
-impl Future for CurrentTime {
+impl Future for Now {
     type Output = Instant;
 
     fn poll(self: core::pin::Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {

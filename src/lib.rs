@@ -20,6 +20,60 @@
 //! - Cloning or dropping a task's [`core::task::Waker`] briefly enters [`critical_section::with`]
 //!   (avoiding atomic CAS instructions on ARMv6-M targets); uncloned task polls (`yield_once`,
 //!   `sleep`, `sleep_until`, `now`) do not clone or drop a `Waker`.
+//!
+//! # Example
+//!
+//! ```
+//! use core::pin::pin;
+//! use core::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+//!
+//! use async_scheduler::executor::{Environment, LocalExecutor};
+//! use async_scheduler::mailbox::Mailbox;
+//! use async_scheduler::time::{Duration, Instant};
+//!
+//! /// Simulated clock: instead of sleeping, jumps straight to the requested deadline.
+//! #[derive(Debug, Default)]
+//! struct SimEnv(AtomicI64);
+//!
+//! impl Environment for SimEnv {
+//!     fn wait_for_event_with_deadline(&self, event: &AtomicBool, tick: Option<Instant>) {
+//!         if !event.load(Ordering::Acquire) && let Some(deadline) = tick {
+//!             self.0.fetch_max(deadline.ticks(), Ordering::Relaxed);
+//!         }
+//!     }
+//!
+//!     fn ticks(&self) -> Instant {
+//!         Instant::new(self.0.load(Ordering::Relaxed))
+//!     }
+//! }
+//!
+//! let env = SimEnv::default();
+//! let readings = Mailbox::new();
+//! let mut received = [0_u16; 3];
+//!
+//! {
+//!     // Drift-free periodic producer: wakes every 10 ticks.
+//!     let producer = pin!(async {
+//!         let mut deadline = async_scheduler::now().await;
+//!         for sample in 1..=3_u16 {
+//!             deadline += Duration::new(10);
+//!             async_scheduler::sleep_until(deadline).await;
+//!             readings.post(sample * 100);
+//!         }
+//!     });
+//!
+//!     let consumer = pin!(async {
+//!         for slot in &mut received {
+//!             *slot = readings.read().await.expect("single reader");
+//!         }
+//!     });
+//!
+//!     LocalExecutor::new(&env).run([producer, consumer]);
+//! }
+//!
+//! assert_eq!(received, [100, 200, 300]);
+//! assert_eq!(env.ticks(), Instant::new(30));
+//! ```
 
 #![cfg_attr(not(test), no_std)]
 #![warn(missing_docs)]
@@ -36,10 +90,52 @@ mod waker;
 mod yield_once;
 
 pub use sleep::Sleep;
-pub use time::CurrentTime;
+pub use time::Now;
 pub use yield_once::Yield;
 
 /// Yields execution of the current task until the next executor pass.
+///
+/// Other runnable tasks are polled before the yielding task resumes.
+///
+/// # Examples
+///
+/// ```
+/// use core::cell::RefCell;
+/// use core::pin::pin;
+/// use async_scheduler::executor::LocalExecutor;
+/// # #[derive(Debug, Default)]
+/// # struct SimEnv(core::sync::atomic::AtomicI64);
+/// # impl async_scheduler::executor::Environment for SimEnv {
+/// #     fn wait_for_event_with_deadline(
+/// #         &self,
+/// #         event: &core::sync::atomic::AtomicBool,
+/// #         tick: Option<async_scheduler::time::Instant>,
+/// #     ) {
+/// #         use core::sync::atomic::Ordering;
+/// #         if !event.load(Ordering::Acquire) && let Some(deadline) = tick {
+/// #             self.0.fetch_max(deadline.ticks(), Ordering::Relaxed);
+/// #         }
+/// #     }
+/// #     fn ticks(&self) -> async_scheduler::time::Instant {
+/// #         async_scheduler::time::Instant::new(self.0.load(core::sync::atomic::Ordering::Relaxed))
+/// #     }
+/// # }
+///
+/// let env = SimEnv::default();
+/// let log = RefCell::new(Vec::new());
+/// {
+///     let a = pin!(async {
+///         log.borrow_mut().push("a1");
+///         async_scheduler::yield_once().await;
+///         log.borrow_mut().push("a2");
+///     });
+///     let b = pin!(async {
+///         log.borrow_mut().push("b1");
+///     });
+///     LocalExecutor::new(&env).run([a, b]);
+/// }
+/// assert_eq!(log.into_inner(), ["a1", "b1", "a2"]);
+/// ```
 pub const fn yield_once() -> Yield {
     Yield::new()
 }
@@ -48,6 +144,38 @@ pub const fn yield_once() -> Yield {
 ///
 /// The deadline is computed on first poll using saturating tick addition. Durations less than or
 /// equal to [`time::Duration::ZERO`] resolve immediately.
+///
+/// # Examples
+///
+/// ```
+/// use core::pin::pin;
+/// use async_scheduler::executor::LocalExecutor;
+/// use async_scheduler::time::{Duration, Instant};
+/// # #[derive(Debug, Default)]
+/// # struct SimEnv(core::sync::atomic::AtomicI64);
+/// # impl async_scheduler::executor::Environment for SimEnv {
+/// #     fn wait_for_event_with_deadline(
+/// #         &self,
+/// #         event: &core::sync::atomic::AtomicBool,
+/// #         tick: Option<async_scheduler::time::Instant>,
+/// #     ) {
+/// #         use core::sync::atomic::Ordering;
+/// #         if !event.load(Ordering::Acquire) && let Some(deadline) = tick {
+/// #             self.0.fetch_max(deadline.ticks(), Ordering::Relaxed);
+/// #         }
+/// #     }
+/// #     fn ticks(&self) -> async_scheduler::time::Instant {
+/// #         async_scheduler::time::Instant::new(self.0.load(core::sync::atomic::Ordering::Relaxed))
+/// #     }
+/// # }
+///
+/// let env = SimEnv::default();
+/// let task = pin!(async {
+///     async_scheduler::sleep(Duration::new(100)).await;
+///     assert_eq!(async_scheduler::now().await, Instant::new(100));
+/// });
+/// LocalExecutor::new(&env).run([task]);
+/// ```
 ///
 /// # Panics
 ///
@@ -61,6 +189,44 @@ pub const fn sleep(duration: time::Duration) -> Sleep {
 ///
 /// Resolves immediately if `deadline` has already passed.
 ///
+/// # Examples
+///
+/// ```
+/// use core::pin::pin;
+/// use async_scheduler::executor::LocalExecutor;
+/// use async_scheduler::time::{Duration, Instant};
+/// # #[derive(Debug, Default)]
+/// # struct SimEnv(core::sync::atomic::AtomicI64);
+/// # impl async_scheduler::executor::Environment for SimEnv {
+/// #     fn wait_for_event_with_deadline(
+/// #         &self,
+/// #         event: &core::sync::atomic::AtomicBool,
+/// #         tick: Option<async_scheduler::time::Instant>,
+/// #     ) {
+/// #         use core::sync::atomic::Ordering;
+/// #         if !event.load(Ordering::Acquire) && let Some(deadline) = tick {
+/// #             self.0.fetch_max(deadline.ticks(), Ordering::Relaxed);
+/// #         }
+/// #     }
+/// #     fn ticks(&self) -> async_scheduler::time::Instant {
+/// #         async_scheduler::time::Instant::new(self.0.load(core::sync::atomic::Ordering::Relaxed))
+/// #     }
+/// # }
+///
+/// let env = SimEnv::default();
+/// let task = pin!(async {
+///     // Periodic loop without drift: each deadline derives from the previous one,
+///     // not from when the task happened to resume.
+///     let mut deadline = async_scheduler::now().await;
+///     for _ in 0..3 {
+///         deadline += Duration::new(10);
+///         async_scheduler::sleep_until(deadline).await;
+///     }
+///     assert_eq!(async_scheduler::now().await, Instant::new(30));
+/// });
+/// LocalExecutor::new(&env).run([task]);
+/// ```
+///
 /// # Panics
 ///
 /// Panics when polled outside [`executor::LocalExecutor`] or through a combinator that wraps
@@ -71,12 +237,45 @@ pub const fn sleep_until(deadline: time::Instant) -> Sleep {
 
 /// Returns the current [`time::Instant`] provided by the executor's [`executor::Environment`].
 ///
+/// # Examples
+///
+/// ```
+/// use core::pin::pin;
+/// use async_scheduler::executor::LocalExecutor;
+/// use async_scheduler::time::Duration;
+/// # #[derive(Debug, Default)]
+/// # struct SimEnv(core::sync::atomic::AtomicI64);
+/// # impl async_scheduler::executor::Environment for SimEnv {
+/// #     fn wait_for_event_with_deadline(
+/// #         &self,
+/// #         event: &core::sync::atomic::AtomicBool,
+/// #         tick: Option<async_scheduler::time::Instant>,
+/// #     ) {
+/// #         use core::sync::atomic::Ordering;
+/// #         if !event.load(Ordering::Acquire) && let Some(deadline) = tick {
+/// #             self.0.fetch_max(deadline.ticks(), Ordering::Relaxed);
+/// #         }
+/// #     }
+/// #     fn ticks(&self) -> async_scheduler::time::Instant {
+/// #         async_scheduler::time::Instant::new(self.0.load(core::sync::atomic::Ordering::Relaxed))
+/// #     }
+/// # }
+///
+/// let env = SimEnv::default();
+/// let task = pin!(async {
+///     let start = async_scheduler::now().await;
+///     async_scheduler::sleep(Duration::new(25)).await;
+///     assert_eq!(async_scheduler::now().await - start, Duration::new(25));
+/// });
+/// LocalExecutor::new(&env).run([task]);
+/// ```
+///
 /// # Panics
 ///
 /// Panics when polled outside [`executor::LocalExecutor`] or through a combinator that wraps
 /// `cx.waker()`.
-pub const fn now() -> CurrentTime {
-    CurrentTime::new()
+pub const fn now() -> Now {
+    Now::new()
 }
 
 #[cfg(doctest)]

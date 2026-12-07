@@ -15,6 +15,41 @@ use crate::waker::WakerInfo;
 /// Hardware or OS abstraction providing timekeeping and low-power waiting for a [`LocalExecutor`].
 ///
 /// Typically instantiated once per executor (e.g., one per core or OS/RTOS thread).
+///
+/// See [`Environment::wait_for_event_with_deadline`] for a bare-metal Cortex-M sketch.
+///
+/// # Examples
+///
+/// A host-side simulation environment that jumps the clock forward instead of sleeping (useful
+/// for tests):
+///
+/// ```
+/// use core::pin::pin;
+/// use core::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+/// use async_scheduler::executor::{Environment, LocalExecutor};
+/// use async_scheduler::time::{Duration, Instant};
+///
+/// /// Simulated clock: instead of sleeping, jumps straight to the requested deadline.
+/// #[derive(Debug, Default)]
+/// struct SimEnv(AtomicI64);
+///
+/// impl Environment for SimEnv {
+///     fn wait_for_event_with_deadline(&self, event: &AtomicBool, tick: Option<Instant>) {
+///         if !event.load(Ordering::Acquire) && let Some(deadline) = tick {
+///             self.0.fetch_max(deadline.ticks(), Ordering::Relaxed);
+///         }
+///     }
+///
+///     fn ticks(&self) -> Instant {
+///         Instant::new(self.0.load(Ordering::Relaxed))
+///     }
+/// }
+///
+/// let env = SimEnv::default();
+/// let task = pin!(async_scheduler::sleep(Duration::new(50)));
+/// LocalExecutor::new(&env).run([task]);
+/// assert_eq!(env.ticks(), Instant::new(50));
+/// ```
 pub trait Environment: Sync + core::fmt::Debug {
     /// Blocks until `event` is `true` or `tick` is reached.
     ///
@@ -180,7 +215,7 @@ pub struct LocalExecutor<'a, const N: usize, E: Environment + ?Sized + 'a = dyn 
 
 impl<'a, const N: usize, E: Environment + ?Sized> LocalExecutor<'a, N, E> {
     /// Creates a new executor backed by `env`.
-    pub fn new(env: &'a E) -> Self {
+    pub const fn new(env: &'a E) -> Self {
         Self {
             env,
             runnable: [const { AtomicBool::new(true) }; N],

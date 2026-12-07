@@ -62,3 +62,16 @@ LocalExecutor::new(&env).run([producer, consumer]);
 
 - Tasks are bound to their home `LocalExecutor` and do not migrate across executors, while `sync` primitives safely wake tasks across executors, threads, and ISRs.
 - `sleep`, `sleep_until`, and `now` inspect `LocalExecutor`'s `Waker` directly and must not be polled from third-party executors or combinators that wrap `cx.waker()`.
+
+## License
+
+Licensed under either of
+
+- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE) or <http://www.apache.org/licenses/LICENSE-2.0>)
+- MIT license ([LICENSE-MIT](LICENSE-MIT) or <http://opensource.org/licenses/MIT>)
+
+at your option.
+
+### Contribution
+
+Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in the work by you, as defined in the Apache-2.0 license, shall be dual licensed as above, without any additional terms or conditions.

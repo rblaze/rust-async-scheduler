@@ -8,7 +8,7 @@ repository = "https://github.com/rblaze/rust-async-scheduler"
 readme = "README.md"
 keywords = ["async", "embedded", "no-std", "scheduler", "coroutine"]
 categories = ["asynchronous", "embedded", "no-std", "no-std::no-alloc"]
-license = "MIT"
+license = "MIT OR Apache-2.0"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
